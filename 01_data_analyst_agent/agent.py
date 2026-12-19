@@ -78,11 +78,33 @@ def diagnose(output: str) -> str:
     if m:
         return (f"The module '{m.group(1)}' is NOT installed and cannot be installed. "
                 "Use only pandas, numpy and matplotlib. (Robust z-score: (x - x.median()) / (1.4826 * (x - x.median()).abs().median()))")
+    m = re.search(r"cannot import name '(\w+)' from '([\w.]+)'", output)
+    if m:
+        return (f"'{m.group(1)}' does not exist in {m.group(2)}. Don't import helpers that may not exist. "
+                "Use the ready-made helpers robust_z(series) and spearman(a, b), or plain pandas methods.")
+    m = re.search(r"object has no attribute '(\w+)'", output)
+    if m:
+        hint = (" Series.mad() was removed from pandas; use robust_z(series) instead."
+                if m.group(1) == "mad" else "")
+        return f"'{m.group(1)}' is not a method of that object.{hint} Use only standard pandas/numpy methods."
+    if output.startswith("NaNResult"):
+        return ("Your result is NaN, almost certainly because a column has missing values. Drop them first "
+                "(e.g. sub = df[['a', 'b']].dropna()), or use spearman(a, b), which drops them for you.")
     if "unexpected character after line continuation" in output:
         return "Your code contained a literal backslash-n. Put each statement on its own real line."
     if "KeyError" in output:
         return "A column name is wrong. Use only the exact column names from the profile."
     return "Read the error and change the code."
+
+
+def _normalise(code: str) -> str:
+    """Code with whitespace and semicolons removed, to spot a 'new' attempt that is the old one reformatted."""
+    return re.sub(r"[\s;]+", "", code or "")
+
+
+def _only_nan(output: str) -> bool:
+    """True when the cell printed nan and no real number at all."""
+    return bool(re.search(r"\bnan\b", output, re.I)) and not re.search(r"\d", output)
 
 
 def _to_number(x):
@@ -144,12 +166,15 @@ class DataAnalystAgent:
             from scan import load_csv
             CHART_DIR = {str(self.chart_dir.resolve())!r}
             df = load_csv({self.csv_path!r})  # date columns arrive as datetime64
+
+            from helpers import robust_z, spearman
         """)
         self.kernel = Kernel(setup, timeout=cell_timeout)
         self.df = load_csv(self.csv_path)
         self.profile = profile_dataframe(self.df)
         self.signals = scan_signals(self.df)
         self.findings: list[dict] = []
+        self.leads: dict[str, str] = {}
         self.stats = {"cells_run": 0, "cell_errors": 0, "self_fixes": 0, "questions_failed": 0}
 
     # ---- 1. plan ----------------------------------------------------------
@@ -176,22 +201,33 @@ Reply as JSON: {{"signal_questions": ["...", ...], "general_questions": ["...", 
         sq = [q for q in out.get("signal_questions", []) if isinstance(q, str)][: len(self.signals)]
         gq = [q for q in out.get("general_questions", []) if isinstance(q, str)][:n_general]
         qs = sq + gq or [q for q in out.get("questions", []) if isinstance(q, str)][: self.n_questions]
+        # Remember which scan lead each signal question tests, so the code and the report keep its direction.
+        self.leads = dict(zip(sq, self.signals))
         self.tracer.log("plan", signals=self.signals, questions=qs)
         return qs
 
     # ---- 2. answer one question with code, self-repairing on errors ----------
     def answer(self, question: str, idx: int) -> dict | None:
         history, prev_code = "", ""
+        lead = self.leads.get(question)
+        lead_text = (f"This question tests an automated scan lead: \"{lead}\"\n"
+                     "Measure that exact pattern. Any baseline (other cities, other weeks) must come from dates "
+                     "INSIDE the data's range shown in the profile; never compare with a period that has no data.\n"
+                     if lead else "")
         for attempt in range(1, self.max_attempts + 1):
             prompt = f"""Dataset profile (the DataFrame is already loaded as `df`):
 {self.profile}
 
 Question: {question}
-{history}
+{lead_text}{history}
 Write ONE Python cell that answers the question using pandas.
 Rules:
 - `df`, `pd`, `np`, `plt` and CHART_DIR already exist. Don't re-read the file.
 - ONLY pandas, numpy and matplotlib are installed. No scipy, sklearn, statsmodels or seaborn.
+- Ready-made helpers: robust_z(series) gives robust z-scores (use it for "N robust SDs from the median");
+  spearman(a, b) gives a rank correlation that ignores missing values. Don't import other helpers.
+- Columns may contain missing values (NaN): drop them before correlations or numpy functions.
+- "What share of X belongs to Y" means count(X and Y) / count(X), not divided by all rows.
 - Date columns are ALREADY datetime64: use df['date'].dt.to_period('M'), .dt.month, etc. Don't re-parse.
 - Don't use .resample() unless you first set_index on the date column.
 - PRINT every number you will rely on, with a label (e.g. print("mean revenue:", x)).
@@ -202,11 +238,13 @@ Rules:
 Reply as JSON: {{"thought": "one line plan", "code": "python code"}}"""
             out = self.llm.json(prompt, system=SYSTEM, temperature=0.2 if attempt == 1 else 0.6)
             code = clean_code(out.get("code", ""))
-            if attempt > 1 and code.strip() == prev_code.strip():
+            if attempt > 1 and _normalise(code) == _normalise(prev_code):
                 res = {"ok": False, "output": "RepeatedCode: identical to the attempt that already failed. Not run."}
             else:
                 res = self.kernel.run(code)
             prev_code = code
+            if res["ok"] and _only_nan(res["output"]):
+                res = {"ok": False, "output": "NaNResult: every number printed was nan.\n" + res["output"]}
             self.stats["cells_run"] += 1
             self.tracer.log("cell", question=question, attempt=attempt, ok=res["ok"],
                             code=code, output=res["output"][:2000])
@@ -239,7 +277,7 @@ If the output doesn't answer the question, say so.
 Reply as JSON: {{"finding": "...", "interesting": true/false}}"""
         out = self.llm.json(prompt, system=SYSTEM)
         chart = self.chart_dir / f"q{idx}.png"
-        f = {"question": question, "code": code, "output": output, "finding": out.get("finding", ""),
+        f = {"question": question, "lead": self.leads.get(question), "code": code, "output": output, "finding": out.get("finding", ""),
              "interesting": bool(out.get("interesting", False)),
              "chart": f"charts/{chart.name}" if chart.exists() else None}
         self.tracer.log("finding", question=question, finding=f["finding"])
@@ -247,7 +285,9 @@ Reply as JSON: {{"finding": "...", "interesting": true/false}}"""
 
     # ---- 3. report --------------------------------------------------------
     def write_report(self) -> str:
-        bullets = "\n".join(f"{i+1}. Q: {f['question']}\n   Finding: {f['finding']}"
+        bullets = "\n".join(f"{i+1}. Q: {f['question']}\n"
+                            + (f"   Scan lead it tested: {f['lead']}\n" if f.get("lead") else "")
+                            + f"   Finding: {f['finding']}"
                             for i, f in enumerate(self.findings))
         prompt = f"""You analysed a dataset. Goal: {self.goal}
 
@@ -257,10 +297,12 @@ Verified findings (computed by code):
 Write a concise markdown report with sections:
 ## Executive summary (3-5 bullets)
 ## Key findings (one short paragraph per finding)
-## Anomalies (name the exact segment, column, dates and size for each)
+## Anomalies (one bullet for EVERY finding that tested a scan lead: name the exact segment, column,
+   dates and size, say whether the data confirms the lead, and the direction: higher/lower, rise/drop)
 ## Caveats and next steps
 
-Use ONLY numbers from the findings above. Do not invent figures. Prefer specific, checkable statements
+Use ONLY numbers from the findings above. Do not invent figures. Don't drop a finding because it is
+small or negative: a correlation of -0.25 vs -0.05 overall is a finding. Prefer specific, checkable statements
 ("Pune App orders fell from X/week to Y/week in June") over vague ones ("revenue varies significantly").
 Reply as JSON: {{"markdown": "..."}}"""
         md = self.llm.json(prompt, system=SYSTEM).get("markdown", "")
@@ -278,11 +320,13 @@ Report:
 {report_md}
 
 Extract up to {max_claims} claims from the report that state a SPECIFIC number or a SPECIFIC name
-(a city, category, date...). Skip vague statements like "varies significantly" or "needs investigation".
+(a city, category, date...). Include every such claim, especially in the Anomalies section: a report
+usually has at least 5. Skip vague statements like "varies significantly" or "needs investigation".
 For each claim give:
 - "stated": the value the report states (a number like 1234.5, or a name like "Mumbai")
 - "expression": ONE pandas expression (no assignments) on `df` that computes the TRUE value of that
-  same quantity. It must return a single number or a single name, not a table.
+  same quantity. It must return a single number or a single name, not a table. Use round(x, 2), not x.round(2).
+  The helpers robust_z(series) and spearman(a, b) are available.
   Example: claim "Mumbai has the highest total revenue" -> stated "Mumbai",
   expression df.groupby('city')['revenue'].sum().idxmax()
 
@@ -292,7 +336,10 @@ Reply as JSON: {{"claims": [{{"claim": "...", "stated": ..., "expression": "..."
         for c in claims:
             expr = str(c.get("expression", "")).strip()
             stated = c.get("stated")
-            res = self.kernel.run(f"__v = ({expr})\nprint('__VALUE__', repr(__v.item() if hasattr(__v, 'item') else __v))")
+            res = self._eval_claim(expr)
+            if not (res["ok"] and "__VALUE__" in res["output"]):
+                expr = self._repair_expression(c, expr, res["output"]) or expr
+                res = self._eval_claim(expr)
             actual, verdict = None, "uncheckable"
             if res["ok"] and "__VALUE__" in res["output"]:
                 actual = res["output"].split("__VALUE__", 1)[1].strip()
@@ -301,6 +348,25 @@ Reply as JSON: {{"claims": [{{"claim": "...", "stated": ..., "expression": "..."
                             "check": expr, "verdict": verdict})
             self.tracer.log("fact_check", claim=c.get("claim", ""), stated=stated, actual=actual, verdict=verdict)
         return results
+
+    def _eval_claim(self, expr: str) -> dict:
+        return self.kernel.run(f"__v = ({expr})\nprint('__VALUE__', repr(__v.item() if hasattr(__v, 'item') else __v))")
+
+    def _repair_expression(self, claim: dict, expr: str, error: str) -> str | None:
+        """One retry for a check expression that crashed: a broken check makes a claim uncheckable."""
+        prompt = f"""This pandas expression was meant to compute the true value for the claim
+"{claim.get('claim', '')}" but it failed:
+{expr}
+Error:
+{error[-800:]}
+Dataset profile (DataFrame `df`):
+{self.profile}
+Write ONE corrected pandas expression (no assignments) returning a single number or name.
+Reply as JSON: {{"expression": "..."}}"""
+        try:
+            return str(self.llm.json(prompt, system=SYSTEM).get("expression", "")).strip() or None
+        except Exception:
+            return None
 
     # ---- run everything ---------------------------------------------------
     def run(self) -> Path:

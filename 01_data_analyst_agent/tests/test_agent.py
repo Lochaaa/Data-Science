@@ -57,8 +57,9 @@ def test_full_run_with_self_fix_and_fact_check(tmp_path):
             {"claim": "B total is 80", "stated": 80, "expression": "df[df.city=='B'].sales.sum()"},
             {"claim": "A total is 99", "stated": "99", "expression": "df[df.city=='A'].sales.sum()"},  # wrong
             {"claim": "B sells most", "stated": "B", "expression": "df.groupby('city').sales.sum().idxmax()"},
-            {"claim": "nonsense", "stated": 1, "expression": "df.nope.sum()"},           # uncheckable
+            {"claim": "min sale is 10", "stated": 10, "expression": "df.nope.min()"},    # broken check...
         ]}),
+        json.dumps({"expression": "df.sales.min()"}),                                     # ...repaired once
     ]
     agent = DataAnalystAgent(str(csv), llm=ScriptedLLM(replies), out_dir=str(tmp_path / "runs"), cell_timeout=10)
     report = agent.run()
@@ -66,8 +67,8 @@ def test_full_run_with_self_fix_and_fact_check(tmp_path):
     stats = json.loads((report.parent / "stats.json").read_text())
 
     assert stats["self_fixes"] == 1
-    assert stats["claims_verified"] == 2 and stats["claims_refuted"] == 1
-    assert stats["claim_error_rate"] == 0.333
+    assert stats["claims_verified"] == 3 and stats["claims_refuted"] == 1
+    assert stats["claim_error_rate"] == 0.25
     assert "Self-verification" in text and "❌" in text
     assert (report.parent / "trace.jsonl").exists()
 
@@ -128,3 +129,23 @@ def test_scorer_needs_one_finding_with_every_keyword_group():
     # Text in the self-verification table or appendix is ignored.
     assert match(fashion, blocks(narrative_of(
         "## Summary\nok.\n## Self-verification\nFashion discount rating lower\n"))) is None
+
+
+def test_retry_hints_for_failures_seen_in_real_runs():
+    from agent import _normalise, _only_nan, diagnose
+    assert "robust_z" in diagnose("ImportError: cannot import name 'median_absolute_deviation' from 'numpy'")
+    assert "robust_z" in diagnose("AttributeError: 'Series' object has no attribute 'mad'")
+    assert "dropna" in diagnose("NaNResult: every number printed was nan.")
+    assert _only_nan("Fashion correlation: nan\nOverall correlation: nan\n")
+    assert not _only_nan("Fashion correlation: -0.26\nOverall: nan")
+    # the 'third attempt' that was the second one squashed onto one line with semicolons
+    assert _normalise("a = 1\nprint(a)") == _normalise("a = 1; print(a)")
+
+
+def test_helpers_handle_missing_values_and_outliers():
+    from helpers import robust_z, spearman
+    a = pd.Series([1, 2, 3, 4, 5, None])
+    b = pd.Series([5, 4, 3, 2, None, 0])
+    assert spearman(a, b) == -1.0                      # NaN rows dropped, not propagated
+    z = robust_z(pd.Series([10, 11, 9, 10, 12, 1000]))
+    assert z.iloc[-1] > 8 and abs(z.iloc[0]) < 2

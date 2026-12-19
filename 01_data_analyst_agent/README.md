@@ -31,7 +31,9 @@ Each run writes `runs/<timestamp>/` with:
 
 - **Persistent sandboxed kernel** (`kernel.py`): code runs in a child process with state kept between cells,
   a per-cell timeout, and auto-restart on hangs. One bad cell never kills the agent.
-- **Self-repair loop**: failed cells go back to the model with the traceback (up to 3 attempts).
+- **Self-repair loop**: failed cells go back to the model with the traceback (up to 3 attempts), with an error-specific hint
+  (a missing module, an invented import, a NaN result). Two helpers are preloaded (`helpers.py`: `robust_z`,
+  `spearman`) because the model kept reaching for scipy and for numpy/pandas functions that don't exist.
 - **Grounded summaries**: findings may only use numbers that appear in the executed output.
 - **Anomaly scan** (`scan.py`): before planning, a fast statistical sweep flags leads: extreme values and
   where they cluster, missing data concentrated in one group, segments whose weekly volume collapses,

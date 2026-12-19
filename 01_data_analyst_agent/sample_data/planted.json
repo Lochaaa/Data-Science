@@ -56,7 +56,10 @@
         "100x",
         "x100",
         "anomal",
-        "error"
+        "error",
+        "robust sd",
+        "sds from",
+        "sds above"
       ]
     ],
     "desc": "25 Jaipur Electronics orders have unit_price x100"

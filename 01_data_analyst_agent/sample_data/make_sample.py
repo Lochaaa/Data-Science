@@ -50,7 +50,7 @@ planted.append({"id": "pune_app_outage", "keywords": [["pune"], ["app"], ["june"
 idx = df[(df.city == "Jaipur") & (df.category == "Electronics")].sample(25, random_state=1).index
 df.loc[idx, "unit_price"] *= 100
 df.loc[idx, "revenue"] *= 100
-planted.append({"id": "jaipur_price_bug", "keywords": [["jaipur"], ["unit_price", "unit price", "price"], ["outlier", "extreme", "100x", "x100", "anomal", "error"]],
+planted.append({"id": "jaipur_price_bug", "keywords": [["jaipur"], ["unit_price", "unit price", "price"], ["outlier", "extreme", "100x", "x100", "anomal", "error", "robust sd", "sds from", "sds above"]],
                 "desc": "25 Jaipur Electronics orders have unit_price x100"})
 # 3) Heavy discounts hurt ratings in Fashion
 f = df.category == "Fashion"
