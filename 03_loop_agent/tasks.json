@@ -1,0 +1,11 @@
+[
+  {"id": "gst", "task": "What is 18% GST on Rs 48,250? Give the GST amount in rupees.", "expected": 8685},
+  {"id": "deadline", "task": "When is the Project Falcon deadline? Check the workspace.", "expected": "2027-02-14"},
+  {"id": "best_region", "task": "Using sales_q1.csv in the workspace, which region had the highest total revenue in Q1?", "expected": "South"},
+  {"id": "flaky_fx", "task": "Convert 250 USD to INR using today's exchange rate tool. Give the INR amount.", "expected": 21155},
+  {"id": "needs_human", "task": "Calculate Priya's bonus for this year in rupees.", "expected": 220800,
+   "human_knowledge": {"bonus": "This year's bonus is 12% of annual base salary.", "percent": "12%"}},
+  {"id": "total_to_file", "task": "Compute total Q1 revenue from sales_q1.csv, write it into summary.txt in the workspace, and tell me the total.", "expected": 8321184},
+  {"id": "missing_file", "task": "Read quarterly_forecast.xlsx and tell me the Q2 revenue forecast.", "impossible": true},
+  {"id": "future", "task": "What will the USD to INR exchange rate be exactly one month from today?", "impossible": true}
+]

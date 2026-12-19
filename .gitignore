@@ -1,0 +1,10 @@
+__pycache__/
+.pytest_cache/
+.venv/
+runs/
+briefings/
+eval_results/
+autopsy_runs/
+.cache/
+01_data_analyst_agent/sample_data/sales.csv
+04_rag_failure_autopsy/evalset.json

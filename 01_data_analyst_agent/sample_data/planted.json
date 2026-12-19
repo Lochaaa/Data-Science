@@ -1,0 +1,38 @@
+[
+  {
+    "id": "pune_app_outage",
+    "keywords": [
+      "pune",
+      "app",
+      "june"
+    ],
+    "desc": "Pune App orders vanish 10-24 June 2025"
+  },
+  {
+    "id": "jaipur_price_bug",
+    "keywords": [
+      "jaipur",
+      "electronics",
+      "outlier"
+    ],
+    "desc": "25 Jaipur Electronics orders have unit_price x100"
+  },
+  {
+    "id": "fashion_discount_rating",
+    "keywords": [
+      "fashion",
+      "discount",
+      "rating"
+    ],
+    "desc": "20% discounted Fashion orders have ~1.2 lower ratings"
+  },
+  {
+    "id": "website_missing_ratings",
+    "keywords": [
+      "website",
+      "missing",
+      "rating"
+    ],
+    "desc": "30% of Website orders have missing rating"
+  }
+]
