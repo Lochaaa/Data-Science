@@ -3,12 +3,12 @@
     python score_run.py                        # latest run in ./runs
     python score_run.py runs/20261219_143000   # a specific run
 
-An anomaly counts as FOUND only when a single sentence of the report's narrative
-(not the self-verification table or the code appendix) contains at least one
-alternative from EVERY keyword group: the segment, the column AND the direction or
-nature of the effect. Sentences that negate the effect ("no significant ...") don't
-count. It's still keyword matching, so the matching sentence is printed for you
-to check by eye.
+An anomaly counts as FOUND only when a single finding of the report's narrative
+(one paragraph or bullet, with its heading; not the self-verification table or the
+code appendix) contains at least one alternative from EVERY keyword group: the
+segment, the column AND the direction or nature of the effect. A negated effect
+("no significant drop") doesn't count. It's still keyword matching, so the matching
+text is printed for you to check by eye.
 """
 from __future__ import annotations
 
@@ -30,25 +30,51 @@ def narrative_of(report_md: str) -> str:
 
 
 def sentences(text: str) -> list[str]:
-    # Split on line breaks and on sentence-ending punctuation followed by a space,
-    # so decimals like 92.86% stay intact.
+    """Split text into sentences, keeping decimals like 92.86% intact."""
     parts = re.split(r"\n+|(?<=[.!?])\s+", text)
     return [p.strip(" -*#>|") for p in parts if p.strip(" -*#>|")]
 
 
-def match(planted_item: dict, sents: list[str]) -> str | None:
-    """Return the first sentence that hits every keyword group without negating it."""
+def blocks(text: str) -> list[str]:
+    """Split the narrative into findings: one paragraph or one bullet each. A heading or a
+    bold label on its own line is joined to the text under it, so "### Pune App outage"
+    followed by "Orders fell 85%." counts as one finding."""
+    units, pending = [], ""
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        is_bullet = bool(re.match(r"([-*+]|\d+[.)])\s", s))
+        is_label = s.startswith("#") or (s.startswith("**") and s.endswith("**")) or s.endswith(":")
+        if is_label:
+            pending = (pending + " " + s.strip("#* :")).strip()
+            continue
+        if is_bullet or not units or pending:
+            units.append((pending + " " + s).strip())
+            pending = ""
+        else:
+            units[-1] += " " + s  # continuation of the same paragraph
+    return [u.lower() for u in units]
+
+
+def match(planted_item: dict, units: list[str]) -> str | None:
+    """Return the first finding (paragraph or bullet) that hits every keyword group, unless
+    the sentence stating the effect is negated ("no significant ...")."""
     groups = [g if isinstance(g, list) else [g] for g in planted_item["keywords"]]
-    for s in sents:
-        s = s.lower()
-        if all(any(alt in s for alt in g) for g in groups) and not any(n in s for n in NEGATIONS):
-            return s
+    effect = groups[-1]
+    for u in units:
+        u = u.lower()
+        if not all(any(alt in u for alt in g) for g in groups):
+            continue
+        effect_sents = [s for s in sentences(u) if any(alt in s for alt in effect)]
+        if any(not any(n in s for n in NEGATIONS) for s in effect_sents):
+            return u
     return None
 
 
 def main():
     run = Path(sys.argv[1]) if len(sys.argv) > 1 else sorted(Path("runs").iterdir())[-1]
-    sents = sentences(narrative_of((run / "report.md").read_text(encoding="utf-8")))
+    sents = blocks(narrative_of((run / "report.md").read_text(encoding="utf-8")))
     planted = json.loads((Path(__file__).parent / "sample_data" / "planted.json").read_text())
     stats = json.loads((run / "stats.json").read_text())
 

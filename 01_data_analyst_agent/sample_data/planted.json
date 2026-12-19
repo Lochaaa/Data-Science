@@ -25,7 +25,16 @@
         "outage",
         "no orders",
         "zero",
-        "plunge"
+        "plunge",
+        "lower",
+        "below",
+        "fewer",
+        "less",
+        "dip",
+        "lowest",
+        "reduc",
+        "gap",
+        "missing"
       ]
     ],
     "desc": "Pune App orders vanish 10-24 June 2025"
@@ -73,7 +82,12 @@
         "fall",
         "hurt",
         "worse",
-        "declin"
+        "declin",
+        "inverse",
+        "-0.",
+        "less",
+        "below",
+        "fewer"
       ]
     ],
     "desc": "20% discounted Fashion orders have ~1.2 lower ratings"

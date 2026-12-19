@@ -42,8 +42,8 @@ Each run writes `runs/<timestamp>/` with:
   claim error rate measures real factual mistakes.
 - **Planted-anomaly benchmark**: `make_sample.py` hides a Pune App outage, a x100 pricing bug in Jaipur,
   a discount → rating effect in Fashion, and missing ratings on the Website channel. `score_run.py` checks which were found:
-  an anomaly only counts when one sentence of the report names the segment, the column and the effect, and the
-  matching sentence is printed so you can check it.
+  an anomaly only counts when one finding (a paragraph or bullet) names the segment, the column and the effect, and the
+  matching text is printed so you can check it.
 
 ## Results so far
 

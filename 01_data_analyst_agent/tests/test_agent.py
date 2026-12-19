@@ -103,24 +103,28 @@ def test_scan_finds_planted_anomalies(tmp_path):
     assert "fashion" in text and "discount" in text
 
 
-def test_scorer_needs_one_sentence_with_every_keyword_group():
-    from score_run import match, narrative_of, sentences
+def test_scorer_needs_one_finding_with_every_keyword_group():
+    from score_run import blocks, match, narrative_of
     planted = json.loads((ROOT / "sample_data" / "planted.json").read_text())
     fashion = next(p for p in planted if p["id"] == "fashion_discount_rating")
     pune = next(p for p in planted if p["id"] == "pune_app_outage")
 
     # Keywords scattered across different findings: the old scorer counted this as FOUND.
-    scattered = sentences(narrative_of(
-        "## Key findings\nFashion is the third biggest category. Discounts average 8%. "
-        "Ratings average 4.1.\n"))
+    scattered = blocks(narrative_of(
+        "## Key findings\n- Fashion is the third biggest category.\n- Discounts average 8%.\n"
+        "- Ratings average 4.1 and fell slightly.\n"))
     assert match(fashion, scattered) is None
 
-    # Negated effect doesn't count; a confirmed one does. Decimals don't split sentences.
-    assert match(fashion, sentences("in fashion, discount showed no significant effect on rating, slightly lower.")) is None
-    good = sentences("- In Fashion, orders with a 20% discount have ratings 1.2 points lower.")
-    assert match(fashion, good)
-    assert match(pune, sentences("Pune App orders fell 92.86% between 2025-06-09 and 2025-06-22."))
+    # A negated effect doesn't count; a confirmed one does.
+    assert match(fashion, blocks("- In Fashion, discount had no significant effect on rating, slightly lower.")) is None
+    assert match(fashion, blocks("- In Fashion, orders with a 20% discount have ratings 1.2 points lower."))
+    assert match(fashion, blocks("- Fashion: discount vs rating rank correlation is -0.42, against 0.01 overall."))
+
+    # A heading or bold label belongs to the paragraph under it, across sentences.
+    assert match(pune, blocks("### Pune App channel\nIn June 2025 orders were 85% below the usual level. "
+                              "The gap lasted two weeks."))
+    assert match(pune, blocks("**Pune, App:**\nOrders fell 92.86% between 2025-06-09 and 2025-06-22."))
 
     # Text in the self-verification table or appendix is ignored.
-    assert match(fashion, sentences(narrative_of(
+    assert match(fashion, blocks(narrative_of(
         "## Summary\nok.\n## Self-verification\nFashion discount rating lower\n"))) is None
