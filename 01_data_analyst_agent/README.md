@@ -21,6 +21,28 @@ python score_run.py                              # did it find the planted anoma
 python agent.py your_data.csv --goal "Why did churn rise in Q3?" --questions 6 --model qwen2.5-coder:14b
 ```
 
+### Web UI
+
+```powershell
+cd 01_data_analyst_agent
+python -m venv .venv; .\.venv\Scripts\Activate.ps1   # once
+pip install -r requirements.txt
+ollama pull qwen2.5:14b                                # once; Ollama must be running
+streamlit run app.py                                   # opens http://localhost:8501
+```
+
+In the browser: pick the sample data or upload a CSV, optionally type a goal and choose a model
+(`qwen2.5:7b` is faster), then press **Run the agent**. You watch each step as it happens: the anomaly
+scan's leads, the plan, every code cell with its output (failed attempts and self-fixes included) and
+each claim the self-check verifies. When it finishes you get the report, the self-check table, the
+code appendix and, for the sample data, the `score_run.py` result (how many of the 4 planted anomalies
+it found). Earlier runs can be reopened from the sidebar.
+
+The app doesn't change the agent: it starts `agent.py` as a separate process and follows the run's
+`trace.jsonl`, so a run from the browser is the same as one from the command line and lands in `runs/`.
+Uploaded files are saved in `uploads/` (not committed). To use another Ollama address, set
+`$env:OLLAMA_URL = "http://host:11434"` before `streamlit run app.py`.
+
 Each run writes `runs/<timestamp>/` with:
 - `report.md`: the report, a self-verification table (✅ verified / ❌ refuted / ⚠️ uncheckable), and the code behind every finding
 - `charts/`: any plots the agent made

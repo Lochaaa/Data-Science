@@ -8,3 +8,6 @@ autopsy_runs/
 .cache/
 01_data_analyst_agent/sample_data/sales.csv
 04_rag_failure_autopsy/evalset.json
+
+# web UI uploads
+01_data_analyst_agent/uploads/
