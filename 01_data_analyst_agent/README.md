@@ -83,9 +83,8 @@ What went wrong along the way, and what it taught:
 - **The checker needs checking too.** In v4 the self-check "refuted" 8 claims, but 6 were correct: its check
   code compared raw prices with robust z-scores. Treat the claim error rate as a rough signal and read the table.
 
-Caveats: v1–v3 each ran once and v4 twice, and LLM runs vary, so treat these as small samples. These three runs were
-scored with an earlier, looser version of `score_run.py` (keywords anywhere in the report); the current scorer
-is stricter.
+Caveats: v1–v3 each ran once and v4 twice, and LLM runs vary, so treat these as small samples. The first three rows were
+scored with an earlier, looser `score_run.py` (keywords anywhere in the report); the rest use the current one.
 
 ## More experiments to try
 
