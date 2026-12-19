@@ -10,7 +10,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent import DataAnalystAgent  # noqa: E402
+from agent import DataAnalystAgent, compare  # noqa: E402
+from scan import load_csv, scan_signals  # noqa: E402
 from kernel import Kernel  # noqa: E402
 from llm import ScriptedLLM, extract_json  # noqa: E402
 
@@ -53,9 +54,10 @@ def test_full_run_with_self_fix_and_fact_check(tmp_path):
         json.dumps({"finding": "Max sale is 50.", "interesting": False}),
         json.dumps({"markdown": "## Executive summary\n- B sells 80, A sells 30.\n- Max sale 50."}),
         json.dumps({"claims": [
-            {"claim": "B total is 80", "check": "df[df.city=='B'].sales.sum() == 80"},
-            {"claim": "A total is 99", "check": "df[df.city=='A'].sales.sum() == 99"},  # a hallucination
-            {"claim": "nonsense", "check": "df.nope.sum() > 0"},
+            {"claim": "B total is 80", "stated": 80, "expression": "df[df.city=='B'].sales.sum()"},
+            {"claim": "A total is 99", "stated": "99", "expression": "df[df.city=='A'].sales.sum()"},  # wrong
+            {"claim": "B sells most", "stated": "B", "expression": "df.groupby('city').sales.sum().idxmax()"},
+            {"claim": "nonsense", "stated": 1, "expression": "df.nope.sum()"},           # uncheckable
         ]}),
     ]
     agent = DataAnalystAgent(str(csv), llm=ScriptedLLM(replies), out_dir=str(tmp_path / "runs"), cell_timeout=10)
@@ -64,7 +66,29 @@ def test_full_run_with_self_fix_and_fact_check(tmp_path):
     stats = json.loads((report.parent / "stats.json").read_text())
 
     assert stats["self_fixes"] == 1
-    assert stats["claims_verified"] == 1 and stats["claims_refuted"] == 1
-    assert stats["hallucination_rate"] == 0.5
+    assert stats["claims_verified"] == 2 and stats["claims_refuted"] == 1
+    assert stats["claim_error_rate"] == 0.333
     assert "Self-verification" in text and "❌" in text
     assert (report.parent / "trace.jsonl").exists()
+
+
+def test_compare_numbers_percentages_and_names():
+    assert compare(80, "80") == "verified"
+    assert compare("Rs 1,23,400", "123456.0") == "verified"     # within 3%
+    assert compare("12%", "0.1203") == "verified"              # stated % vs fraction
+    assert compare(99, "30") == "refuted"
+    assert compare("Mumbai", "'Mumbai'") == "verified"
+    assert compare("Delhi", "'Mumbai'") == "refuted"
+    assert compare(None, "5") == "uncheckable"
+
+
+def test_scan_finds_planted_anomalies(tmp_path):
+    import subprocess
+    subprocess.run([sys.executable, str(ROOT / "sample_data" / "make_sample.py")], check=True, capture_output=True)
+    df = load_csv(str(ROOT / "sample_data" / "sales.csv"))
+    assert str(df["date"].dtype).startswith("datetime64")
+    text = "\n".join(scan_signals(df)).lower()
+    assert "jaipur" in text and "unit_price" in text
+    assert "pune" in text and "app" in text
+    assert "website" in text and "rating" in text
+    assert "fashion" in text and "discount" in text

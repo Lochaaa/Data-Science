@@ -1,9 +1,10 @@
 """Autonomous Data Analyst Agent.
 
-Give it a CSV. It profiles the data, plans an analysis, writes and runs pandas
+Give it a CSV. It profiles the data, runs a quick statistical scan for leads, plans an analysis, writes and runs pandas
 code cell by cell (fixing its own errors), hunts for anomalies, writes a report,
-and then FACT-CHECKS its own report by turning every numeric claim into code
-and re-running it. The share of claims that fail is the run's hallucination rate.
+and then FACT-CHECKS its own report by recomputing every specific claim with code
+and re-running it. The share of specific claims that the data contradicts is the
+run's claim error rate (a measured hallucination rate).
 
     python agent.py data.csv
     python agent.py data.csv --goal "Why did revenue drop in Q3?" --questions 6
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import textwrap
 import time
 from datetime import datetime
@@ -21,6 +23,7 @@ import pandas as pd
 
 from kernel import Kernel
 from llm import LLM
+from scan import load_csv, scan_signals
 
 SYSTEM = ("You are a careful senior data analyst. You only state facts you have computed. "
           "You write short, correct pandas code. You always answer in the JSON format requested.")
@@ -48,7 +51,9 @@ def profile_dataframe(df: pd.DataFrame, max_cols: int = 40) -> str:
     for col in df.columns[:max_cols]:
         s = df[col]
         info = f"- {col!r}: dtype={s.dtype}, nulls={int(s.isna().sum())}, unique={s.nunique(dropna=True)}"
-        if pd.api.types.is_numeric_dtype(s):
+        if pd.api.types.is_datetime64_any_dtype(s):
+            info += f" (already parsed as datetime), from {s.min().date()} to {s.max().date()}"
+        elif pd.api.types.is_numeric_dtype(s):
             info += f", min={s.min():.4g}, median={s.median():.4g}, max={s.max():.4g}"
         else:
             top = s.astype(str).value_counts().head(3).index.tolist()
@@ -58,9 +63,40 @@ def profile_dataframe(df: pd.DataFrame, max_cols: int = 40) -> str:
     return "\n".join(lines)
 
 
+def _to_number(x):
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        return float(x)
+    m = re.search(r"-?[\d,]*\.?\d+(?:e[+-]?\d+)?", str(x).replace("Rs", "").replace("₹", ""), re.I)
+    if not m:
+        return None
+    try:
+        return float(m.group().replace(",", ""))
+    except ValueError:
+        return None
+
+
+def compare(stated, actual: str) -> str:
+    """verified / refuted / uncheckable. Numbers: 3% tolerance, and a stated '12%' matches 0.12.
+    Names: case-insensitive containment either way."""
+    if stated is None or actual is None:
+        return "uncheckable"
+    a_str = str(actual).strip("'\"")
+    s_num, a_num = _to_number(stated), _to_number(a_str)
+    looks_numeric = isinstance(stated, (int, float)) or re.fullmatch(r"[\s₹Rs.,%\d+-]+", str(stated) or "x")
+    if s_num is not None and a_num is not None and looks_numeric:
+        for cand in (a_num, a_num * 100, a_num / 100):
+            if abs(cand - s_num) <= max(0.03 * abs(s_num), 0.01):
+                return "verified"
+        return "refuted"
+    s_txt, a_txt = str(stated).lower().strip(), a_str.lower()
+    if not s_txt or not a_txt or a_txt in {"nan", "none"}:
+        return "uncheckable"
+    return "verified" if (s_txt in a_txt or a_txt in s_txt) else "refuted"
+
+
 class DataAnalystAgent:
     def __init__(self, csv_path: str, llm: LLM | None = None, goal: str | None = None,
-                 n_questions: int = 5, max_attempts: int = 3, cell_timeout: int = 60,
+                 n_questions: int = 7, max_attempts: int = 3, cell_timeout: int = 60,
                  out_dir: str = "runs"):
         self.csv_path = str(Path(csv_path).resolve())
         self.llm = llm or LLM()
@@ -78,30 +114,40 @@ class DataAnalystAgent:
             import matplotlib.pyplot as plt
             pd.set_option("display.width", 160)
             pd.set_option("display.max_columns", 30)
+            import sys
+            sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+            from scan import load_csv
             CHART_DIR = {str(self.chart_dir.resolve())!r}
-            df = pd.read_csv({self.csv_path!r})
+            df = load_csv({self.csv_path!r})  # date columns arrive as datetime64
         """)
         self.kernel = Kernel(setup, timeout=cell_timeout)
-        self.df = pd.read_csv(self.csv_path)
+        self.df = load_csv(self.csv_path)
         self.profile = profile_dataframe(self.df)
+        self.signals = scan_signals(self.df)
         self.findings: list[dict] = []
         self.stats = {"cells_run": 0, "cell_errors": 0, "self_fixes": 0, "questions_failed": 0}
 
     # ---- 1. plan ----------------------------------------------------------
     def plan(self) -> list[str]:
+        signal_text = "\n".join(f"- {x}" for x in self.signals) or "- (none found)"
         prompt = f"""Dataset profile:
 {self.profile}
 
 Analysis goal: {self.goal}
 
-Propose exactly {self.n_questions} concrete analysis questions that can each be answered
-with one pandas code cell on this data. Make the LAST question an anomaly / outlier hunt.
-Prefer questions that compare groups, find drivers, or look at change over time.
+An automated statistical scan flagged these CANDIDATE signals (unverified leads, may be noise):
+{signal_text}
+
+Propose exactly {self.n_questions} concrete analysis questions, each answerable with one pandas cell.
+- At least half must VERIFY specific scan signals above: name the exact columns, segments and dates,
+  and ask whether the pattern is real and how big it is (e.g. compare the segment to its normal level).
+- The rest: overall patterns, drivers, segment comparisons, change over time.
+- Be specific. "Which city has the most revenue?" is fine; "How does revenue vary?" is too vague.
 
 Reply as JSON: {{"questions": ["...", "..."]}}"""
         out = self.llm.json(prompt, system=SYSTEM)
         qs = [q for q in out.get("questions", []) if isinstance(q, str)][: self.n_questions]
-        self.tracer.log("plan", questions=qs)
+        self.tracer.log("plan", signals=self.signals, questions=qs)
         return qs
 
     # ---- 2. answer one question with code, self-repairing on errors ----------
@@ -116,6 +162,8 @@ Question: {question}
 Write ONE Python cell that answers the question using pandas.
 Rules:
 - `df`, `pd`, `np`, `plt` and CHART_DIR already exist. Don't re-read the file.
+- Date columns are ALREADY datetime64: use df['date'].dt.to_period('M'), .dt.month, etc. Don't re-parse.
+- Don't use .resample() unless you first set_index on the date column.
 - PRINT every number you will rely on, with a label (e.g. print("mean revenue:", x)).
 - Keep printed output short (use .head(10), round numbers).
 - If a chart truly helps, save it: plt.savefig(f"{{CHART_DIR}}/q{idx}.png", dpi=110, bbox_inches="tight"); plt.close()
@@ -174,10 +222,11 @@ Verified findings (computed by code):
 Write a concise markdown report with sections:
 ## Executive summary (3-5 bullets)
 ## Key findings (one short paragraph per finding)
-## Anomalies
+## Anomalies (name the exact segment, column, dates and size for each)
 ## Caveats and next steps
 
-Use ONLY numbers from the findings above. Do not invent figures.
+Use ONLY numbers from the findings above. Do not invent figures. Prefer specific, checkable statements
+("Pune App orders fell from X/week to Y/week in June") over vague ones ("revenue varies significantly").
 Reply as JSON: {{"markdown": "..."}}"""
         md = self.llm.json(prompt, system=SYSTEM).get("markdown", "")
         self.tracer.log("report_written", chars=len(md))
@@ -185,31 +234,37 @@ Reply as JSON: {{"markdown": "..."}}"""
 
     # ---- 4. fact-check the report against the data -------------------------
     def fact_check(self, report_md: str, max_claims: int = 12) -> list[dict]:
+        """Extract SPECIFIC claims (a stated number or name), compute the true value with
+        code, and compare in Python. Vague statements are never scored."""
         prompt = f"""Dataset profile (DataFrame `df`):
 {self.profile}
 
 Report:
 {report_md}
 
-Extract up to {max_claims} specific, checkable factual claims from the report (numbers,
-rankings, comparisons). For each, write ONE Python expression that evaluates to True if
-the claim is correct on `df` (allow ~2% tolerance for rounded numbers, e.g.
-abs(x - 123.4) / 123.4 < 0.02). Expressions may use df, pd, np. One line each, no assignments.
+Extract up to {max_claims} claims from the report that state a SPECIFIC number or a SPECIFIC name
+(a city, category, date...). Skip vague statements like "varies significantly" or "needs investigation".
+For each claim give:
+- "stated": the value the report states (a number like 1234.5, or a name like "Mumbai")
+- "expression": ONE pandas expression (no assignments) on `df` that computes the TRUE value of that
+  same quantity. It must return a single number or a single name, not a table.
+  Example: claim "Mumbai has the highest total revenue" -> stated "Mumbai",
+  expression df.groupby('city')['revenue'].sum().idxmax()
 
-Reply as JSON: {{"claims": [{{"claim": "...", "check": "python expression"}}]}}"""
+Reply as JSON: {{"claims": [{{"claim": "...", "stated": ..., "expression": "..."}}]}}"""
         claims = self.llm.json(prompt, system=SYSTEM).get("claims", [])[:max_claims]
         results = []
         for c in claims:
-            expr = str(c.get("check", "")).strip()
-            res = self.kernel.run(f"__r = bool({expr})\nprint('__RESULT__', __r)")
-            if res["ok"] and "__RESULT__ True" in res["output"]:
-                verdict = "verified"
-            elif res["ok"] and "__RESULT__ False" in res["output"]:
-                verdict = "refuted"
-            else:
-                verdict = "uncheckable"
-            results.append({"claim": c.get("claim", ""), "check": expr, "verdict": verdict})
-            self.tracer.log("fact_check", claim=c.get("claim", ""), verdict=verdict)
+            expr = str(c.get("expression", "")).strip()
+            stated = c.get("stated")
+            res = self.kernel.run(f"__v = ({expr})\nprint('__VALUE__', repr(__v.item() if hasattr(__v, 'item') else __v))")
+            actual, verdict = None, "uncheckable"
+            if res["ok"] and "__VALUE__" in res["output"]:
+                actual = res["output"].split("__VALUE__", 1)[1].strip()
+                verdict = compare(stated, actual)
+            results.append({"claim": c.get("claim", ""), "stated": stated, "actual": actual,
+                            "check": expr, "verdict": verdict})
+            self.tracer.log("fact_check", claim=c.get("claim", ""), stated=stated, actual=actual, verdict=verdict)
         return results
 
     # ---- run everything ---------------------------------------------------
@@ -232,18 +287,22 @@ Reply as JSON: {{"claims": [{{"claim": "...", "check": "python expression"}}]}}"
         self.stats.update({"claims_checked": len(checks), "claims_verified": n_ok,
                            "claims_refuted": n_bad, "kernel_restarts": self.kernel.restarts,
                            "llm_calls": self.llm.calls,
-                           "hallucination_rate": None if halluc is None else round(halluc, 3)})
+                           "claim_error_rate": None if halluc is None else round(halluc, 3)})
 
         md = [f"# Analysis report: `{Path(self.csv_path).name}`", "",
               f"_Goal: {self.goal}_  ", f"_Model: {self.llm.model} · {datetime.now():%Y-%m-%d %H:%M}_", "",
               report, "", "## Self-verification", ""]
         if checks:
             rate = "n/a" if halluc is None else f"{halluc:.0%}"
-            md += [f"**{n_ok}/{checkable} checkable claims verified against the data. Hallucination rate: {rate}.**", "",
-                   "| Verdict | Claim | Check |", "|---|---|---|"]
+            md += [f"**{n_ok}/{checkable} specific claims verified against the data. Claim error rate: {rate}.**", "",
+                   "Each claim's true value was recomputed with the code shown. Vague statements are not scored.", "",
+                   "| Verdict | Claim | Report says | Data says | Check |", "|---|---|---|---|---|"]
             icon = {"verified": "✅", "refuted": "❌", "uncheckable": "⚠️"}
+            def cell(x):
+                return str(x).replace("|", "/")[:80]
             for c in checks:
-                md.append(f"| {icon[c['verdict']]} {c['verdict']} | {c['claim'].replace('|', '/')} | `{c['check'].replace('|', '/')}` |")
+                md.append(f"| {icon[c['verdict']]} {c['verdict']} | {cell(c['claim'])} | {cell(c['stated'])} | "
+                          f"{cell(c['actual'])} | `{cell(c['check'])}` |")
         md += ["", "## Appendix: the code behind each finding", ""]
         for i, f in enumerate(self.findings, 1):
             md += [f"### {i}. {f['question']}", "", f"**Finding:** {f['finding']}", ""]

@@ -23,7 +23,7 @@ dates = pd.date_range("2025-01-01", "2025-12-31", freq="D")
 rows = []
 for d in dates:
     festive = 1.6 if (d.month == 10 or (d.month == 11 and d.day <= 15)) else 1.0  # Diwali season
-    weekend = 1.15 if d.dayofweek >= 5 else 1.0
+    weekend = 1.15 if d.day_of_week >= 5 else 1.0
     for city, cmult in cities.items():
         for _ in range(rng.poisson(6)):
             cat = rng.choice(list(categories))
@@ -42,23 +42,23 @@ planted = []
 # 1) Pune App outage: almost no App orders 2025-06-10..2025-06-24
 mask = (df.city == "Pune") & (df.channel == "App") & (pd.to_datetime(df.date).between("2025-06-10", "2025-06-24"))
 df = df[~mask]
-planted.append({"id": "pune_app_outage", "keywords": ["pune", "app", "june"],
+planted.append({"id": "pune_app_outage", "keywords": [["pune"], ["app"], ["june", "jun ", "2025-06", "-06-"]],
                 "desc": "Pune App orders vanish 10-24 June 2025"})
 # 2) Pricing bug: 25 Electronics orders priced 100x in Jaipur
 idx = df[(df.city == "Jaipur") & (df.category == "Electronics")].sample(25, random_state=1).index
 df.loc[idx, "unit_price"] *= 100
 df.loc[idx, "revenue"] *= 100
-planted.append({"id": "jaipur_price_bug", "keywords": ["jaipur", "electronics", "outlier"],
+planted.append({"id": "jaipur_price_bug", "keywords": [["jaipur"], ["unit_price", "unit price", "price"], ["outlier", "extreme", "100x", "x100", "anomal", "error"]],
                 "desc": "25 Jaipur Electronics orders have unit_price x100"})
 # 3) Heavy discounts hurt ratings in Fashion
 f = df.category == "Fashion"
 df.loc[f & (df.discount >= 0.2), "rating"] = (df.loc[f & (df.discount >= 0.2), "rating"] - 1.2).clip(1, 5)
-planted.append({"id": "fashion_discount_rating", "keywords": ["fashion", "discount", "rating"],
+planted.append({"id": "fashion_discount_rating", "keywords": [["fashion"], ["discount"], ["rating"]],
                 "desc": "20% discounted Fashion orders have ~1.2 lower ratings"})
 # 4) Missing ratings concentrated on the Website channel
 w = df[df.channel == "Website"].sample(frac=0.3, random_state=2).index
 df.loc[w, "rating"] = np.nan
-planted.append({"id": "website_missing_ratings", "keywords": ["website", "missing", "rating"],
+planted.append({"id": "website_missing_ratings", "keywords": [["website"], ["missing", "null", "nan"], ["rating"]],
                 "desc": "30% of Website orders have missing rating"})
 
 df = df.sample(frac=1, random_state=3).sort_values("date").reset_index(drop=True)
