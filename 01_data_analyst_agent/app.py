@@ -13,6 +13,7 @@ command line would produce, and a run started here is a normal run in `runs/`.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -78,6 +79,45 @@ def ensure_sample() -> None:
     if not SAMPLE.exists():
         subprocess.run([sys.executable, "make_sample.py"], cwd=SAMPLE.parent, check=True,
                        capture_output=True)
+
+
+def prepare_upload(name: str, data: bytes) -> tuple[Path | None, str]:
+    """Save an uploaded CSV in a form agent.py can read, or explain why it can't be read.
+
+    Handles two common cases without touching the agent: notes or documentation at the top of
+    the file (lines starting with #, as in R dataset exports) and a ; or tab separator.
+    Returns (path, note): path is None if the file can't be read; note says what was done."""
+    UPLOADS.mkdir(exist_ok=True)
+    out = UPLOADS / Path(name).name
+    try:
+        df = pd.read_csv(io.BytesIO(data))
+        if df.shape[1] > 1:
+            out.write_bytes(data)
+            return out, ""
+    except (pd.errors.ParserError, UnicodeDecodeError, ValueError):
+        pass
+    lines = data.splitlines(keepends=True)
+    skip = 0
+    while skip < len(lines) and (lines[skip].lstrip().startswith(b"#") or not lines[skip].strip()):
+        skip += 1
+    body = b"".join(lines[skip:])
+    for sep, label in ((",", "comma"), (";", "semicolon"), ("\t", "tab")):
+        try:
+            df = pd.read_csv(io.BytesIO(body), sep=sep)
+        except (pd.errors.ParserError, UnicodeDecodeError, ValueError):
+            continue
+        if df.shape[1] > 1 and len(df):
+            notes = []
+            if skip:
+                notes.append(f"skipped {skip} note lines at the top")
+            if sep == ",":
+                out.write_bytes(body)
+            else:
+                df.to_csv(out, index=False)
+                notes.append(f"read it as {label}-separated")
+            return out, "Fixed the file before the run: " + " and ".join(notes) + f". It has {len(df):,} rows."
+    return None, ("Couldn't read this file as a table. Check that it is a CSV with a header row "
+                  "and one row per line.")
 
 
 def run_label(run: Path) -> str:
@@ -376,11 +416,12 @@ with st.sidebar:
             ensure_sample()
             csv = SAMPLE
         else:
-            UPLOADS.mkdir(exist_ok=True)
-            csv = UPLOADS / Path(upload.name).name
-            csv.write_bytes(upload.getvalue())
-        start_run(csv, goal, model, n_q, timeout)
-        running = True
+            csv, note = prepare_upload(upload.name, upload.getvalue())
+            if note:
+                (st.info if csv else st.error)(note)
+        if csv:
+            start_run(csv, goal, model, n_q, timeout)
+            running = True
 
     st.divider()
     st.header("Past runs")
