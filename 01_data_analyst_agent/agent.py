@@ -193,6 +193,8 @@ Write the analysis plan, each question answerable with one pandas cell:
 - "signal_questions": EXACTLY one question per scan signal, in the same order ({len(self.signals)} total).
   Each must test whether that pattern is real and how big it is, naming the exact columns, segment
   values and dates, and comparing the segment to a sensible baseline (e.g. other cities, other weeks).
+  The baseline must lie INSIDE the data's date range in the profile: never "the previous year" if the
+  data doesn't contain it.
 - "general_questions": exactly {n_general} more on overall patterns, drivers or trends.
 Be specific. "Which city has the most revenue?" is fine; "How does revenue vary?" is too vague.
 
@@ -224,7 +226,8 @@ Write ONE Python cell that answers the question using pandas.
 Rules:
 - `df`, `pd`, `np`, `plt` and CHART_DIR already exist. Don't re-read the file.
 - ONLY pandas, numpy and matplotlib are installed. No scipy, sklearn, statsmodels or seaborn.
-- Ready-made helpers: robust_z(series) gives robust z-scores (use it for "N robust SDs from the median");
+- Ready-made helpers: robust_z(series) returns robust z-scores, so "more than 8 robust SDs from the median"
+  is robust_z(df[col]).abs() > 8 (never compare raw values with robust_z);
   spearman(a, b) gives a rank correlation that ignores missing values. Don't import other helpers.
 - Columns may contain missing values (NaN): drop them before correlations or numpy functions.
 - "What share of X belongs to Y" means count(X and Y) / count(X), not divided by all rows.
@@ -326,7 +329,9 @@ For each claim give:
 - "stated": the value the report states (a number like 1234.5, or a name like "Mumbai")
 - "expression": ONE pandas expression (no assignments) on `df` that computes the TRUE value of that
   same quantity. It must return a single number or a single name, not a table. Use round(x, 2), not x.round(2).
-  The helpers robust_z(series) and spearman(a, b) are available.
+  The helpers robust_z(series) and spearman(a, b) are available. robust_z returns z-scores, so rows
+  "more than 8 robust SDs from the median" are df[robust_z(df[col]).abs() > 8]; never compare raw values
+  with robust_z. For "X% of those rows are in Y", divide within those rows, not by all of df.
   Example: claim "Mumbai has the highest total revenue" -> stated "Mumbai",
   expression df.groupby('city')['revenue'].sum().idxmax()
 

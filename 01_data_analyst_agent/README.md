@@ -57,6 +57,8 @@ Each version was changed because of what the previous run got wrong.
 | v1 | Plan → code → report, no scan | 0/4 | 1 of 5 | 0 |
 | v2 | + statistical anomaly scan feeding the plan, dates parsed on load | 2/4 | 2 of 5 | 0 |
 | v3 | + one question per scan lead, error-specific retry hints, repeated code refused | **4/4** | 1 of 9 | 3 |
+| v3 again | same code, scored with the stricter scorer | 2/4 | 1 of 9 | 4 |
+| v4 | + preloaded `robust_z`/`spearman` helpers, scan lead passed to the code step, baselines kept inside the data's dates, report must cover every lead | **4/4 and 4/4** (2 runs) | 0 of 9, 0 of 9 | 2, 2 |
 
 What went wrong along the way, and what it taught:
 
@@ -75,7 +77,13 @@ What went wrong along the way, and what it taught:
   Jaipur is the top city by revenue, without noticing that the bug causes the second fact. A human reviewer still
   has to read the report.
 
-Caveats: each version ran once, and LLM runs vary, so treat these as single samples. These three runs were
+- **A plausible comparison can point the wrong way.** Asked to compare June with "the same period last
+  year", the model compared 2 orders with 0 orders in 2024, a year the data doesn't contain, and reported an
+  *increase*. Leads now carry their direction and baselines must come from inside the data.
+- **The checker needs checking too.** In v4 the self-check "refuted" 8 claims, but 6 were correct: its check
+  code compared raw prices with robust z-scores. Treat the claim error rate as a rough signal and read the table.
+
+Caveats: v1–v3 each ran once and v4 twice, and LLM runs vary, so treat these as small samples. These three runs were
 scored with an earlier, looser version of `score_run.py` (keywords anywhere in the report); the current scorer
 is stricter.
 
