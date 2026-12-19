@@ -63,6 +63,28 @@ def profile_dataframe(df: pd.DataFrame, max_cols: int = 40) -> str:
     return "\n".join(lines)
 
 
+def clean_code(code: str) -> str:
+    """Models sometimes double-escape newlines inside JSON, giving one line full of
+    literal backslash-n sequences. Turn those back into real line breaks."""
+    code = str(code or "").strip()
+    if "\n" not in code and "\\n" in code:
+        code = code.replace("\\n", "\n").replace("\\t", "    ")
+    return code
+
+
+def diagnose(output: str) -> str:
+    """Turn common errors into a specific instruction for the retry."""
+    m = re.search(r"No module named '([\w.]+)'", output)
+    if m:
+        return (f"The module '{m.group(1)}' is NOT installed and cannot be installed. "
+                "Use only pandas, numpy and matplotlib. (Robust z-score: (x - x.median()) / (1.4826 * (x - x.median()).abs().median()))")
+    if "unexpected character after line continuation" in output:
+        return "Your code contained a literal backslash-n. Put each statement on its own real line."
+    if "KeyError" in output:
+        return "A column name is wrong. Use only the exact column names from the profile."
+    return "Read the error and change the code."
+
+
 def _to_number(x):
     if isinstance(x, (int, float)) and not isinstance(x, bool):
         return float(x)
@@ -82,8 +104,11 @@ def compare(stated, actual: str) -> str:
         return "uncheckable"
     a_str = str(actual).strip("'\"")
     s_num, a_num = _to_number(stated), _to_number(a_str)
-    looks_numeric = isinstance(stated, (int, float)) or re.fullmatch(r"[\s₹Rs.,%\d+-]+", str(stated) or "x")
-    if s_num is not None and a_num is not None and looks_numeric:
+    looks_numeric = isinstance(stated, (int, float)) or bool(re.fullmatch(r"[\s₹Rs.,%\d+-]+", str(stated) or "x"))
+    actual_numeric = a_num is not None and re.fullmatch(r"[\s\d.,eE+-]+", a_str) is not None
+    if looks_numeric != bool(actual_numeric):
+        return "uncheckable"  # a name compared with a number: the check itself is wrong
+    if actual_numeric and s_num is not None:
         for cand in (a_num, a_num * 100, a_num / 100):
             if abs(cand - s_num) <= max(0.03 * abs(s_num), 0.01):
                 return "verified"
@@ -129,7 +154,8 @@ class DataAnalystAgent:
 
     # ---- 1. plan ----------------------------------------------------------
     def plan(self) -> list[str]:
-        signal_text = "\n".join(f"- {x}" for x in self.signals) or "- (none found)"
+        signal_text = "\n".join(f"{i}. {x}" for i, x in enumerate(self.signals, 1)) or "(none found)"
+        n_general = max(2, self.n_questions - len(self.signals))
         prompt = f"""Dataset profile:
 {self.profile}
 
@@ -138,21 +164,24 @@ Analysis goal: {self.goal}
 An automated statistical scan flagged these CANDIDATE signals (unverified leads, may be noise):
 {signal_text}
 
-Propose exactly {self.n_questions} concrete analysis questions, each answerable with one pandas cell.
-- At least half must VERIFY specific scan signals above: name the exact columns, segments and dates,
-  and ask whether the pattern is real and how big it is (e.g. compare the segment to its normal level).
-- The rest: overall patterns, drivers, segment comparisons, change over time.
-- Be specific. "Which city has the most revenue?" is fine; "How does revenue vary?" is too vague.
+Write the analysis plan, each question answerable with one pandas cell:
+- "signal_questions": EXACTLY one question per scan signal, in the same order ({len(self.signals)} total).
+  Each must test whether that pattern is real and how big it is, naming the exact columns, segment
+  values and dates, and comparing the segment to a sensible baseline (e.g. other cities, other weeks).
+- "general_questions": exactly {n_general} more on overall patterns, drivers or trends.
+Be specific. "Which city has the most revenue?" is fine; "How does revenue vary?" is too vague.
 
-Reply as JSON: {{"questions": ["...", "..."]}}"""
+Reply as JSON: {{"signal_questions": ["...", ...], "general_questions": ["...", ...]}}"""
         out = self.llm.json(prompt, system=SYSTEM)
-        qs = [q for q in out.get("questions", []) if isinstance(q, str)][: self.n_questions]
+        sq = [q for q in out.get("signal_questions", []) if isinstance(q, str)][: len(self.signals)]
+        gq = [q for q in out.get("general_questions", []) if isinstance(q, str)][:n_general]
+        qs = sq + gq or [q for q in out.get("questions", []) if isinstance(q, str)][: self.n_questions]
         self.tracer.log("plan", signals=self.signals, questions=qs)
         return qs
 
     # ---- 2. answer one question with code, self-repairing on errors ----------
     def answer(self, question: str, idx: int) -> dict | None:
-        history = ""
+        history, prev_code = "", ""
         for attempt in range(1, self.max_attempts + 1):
             prompt = f"""Dataset profile (the DataFrame is already loaded as `df`):
 {self.profile}
@@ -162,6 +191,7 @@ Question: {question}
 Write ONE Python cell that answers the question using pandas.
 Rules:
 - `df`, `pd`, `np`, `plt` and CHART_DIR already exist. Don't re-read the file.
+- ONLY pandas, numpy and matplotlib are installed. No scipy, sklearn, statsmodels or seaborn.
 - Date columns are ALREADY datetime64: use df['date'].dt.to_period('M'), .dt.month, etc. Don't re-parse.
 - Don't use .resample() unless you first set_index on the date column.
 - PRINT every number you will rely on, with a label (e.g. print("mean revenue:", x)).
@@ -170,9 +200,13 @@ Rules:
 - No file deletion, shell or network calls.
 
 Reply as JSON: {{"thought": "one line plan", "code": "python code"}}"""
-            out = self.llm.json(prompt, system=SYSTEM)
-            code = out.get("code", "")
-            res = self.kernel.run(code)
+            out = self.llm.json(prompt, system=SYSTEM, temperature=0.2 if attempt == 1 else 0.6)
+            code = clean_code(out.get("code", ""))
+            if attempt > 1 and code.strip() == prev_code.strip():
+                res = {"ok": False, "output": "RepeatedCode: identical to the attempt that already failed. Not run."}
+            else:
+                res = self.kernel.run(code)
+            prev_code = code
             self.stats["cells_run"] += 1
             self.tracer.log("cell", question=question, attempt=attempt, ok=res["ok"],
                             code=code, output=res["output"][:2000])
@@ -182,7 +216,8 @@ Reply as JSON: {{"thought": "one line plan", "code": "python code"}}"""
                 return self.summarise(question, code, res["output"], idx)
             self.stats["cell_errors"] += 1
             reason = res["output"][-1500:] if not res["ok"] else "The cell printed nothing. Print the results."
-            history = f"\nYour previous attempt #{attempt}:\n```python\n{code}\n```\nIt failed with:\n{reason}\nFix it.\n"
+            history = (f"\nYour previous attempt #{attempt}:\n```python\n{code}\n```\nIt failed with:\n{reason}\n"
+                       f"HOW TO FIX: {diagnose(reason)}\nWrite DIFFERENT code; repeating the same code will fail again.\n")
         self.stats["questions_failed"] += 1
         self.tracer.log("gave_up", question=question)
         return None

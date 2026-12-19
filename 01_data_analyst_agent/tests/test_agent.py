@@ -44,7 +44,7 @@ def test_full_run_with_self_fix_and_fact_check(tmp_path):
     pd.DataFrame({"city": ["A", "A", "B", "B"], "sales": [10, 20, 30, 50]}).to_csv(csv, index=False)
 
     replies = [
-        json.dumps({"questions": ["Total sales by city?", "Any outliers in sales?"]}),
+        json.dumps({"signal_questions": [], "general_questions": ["Total sales by city?", "Any outliers in sales?"]}),
         # Q1 attempt 1 is broken (bad column) -> agent must self-fix
         json.dumps({"thought": "group", "code": "print(df.groupby('town').sales.sum())"}),
         json.dumps({"thought": "fix", "code": "print(df.groupby('city').sales.sum())"}),
@@ -80,6 +80,15 @@ def test_compare_numbers_percentages_and_names():
     assert compare("Mumbai", "'Mumbai'") == "verified"
     assert compare("Delhi", "'Mumbai'") == "refuted"
     assert compare(None, "5") == "uncheckable"
+    assert compare("Pune", "750") == "uncheckable"              # type mismatch: bad check, not a lie
+    assert compare(42, "'Mumbai'") == "uncheckable"
+
+
+def test_clean_code_and_diagnose():
+    from agent import clean_code, diagnose
+    assert clean_code("print(1)\\nprint(2)") == "print(1)\nprint(2)"
+    assert clean_code("a = 'x\\ny'\nprint(a)") == "a = 'x\\ny'\nprint(a)"   # real newlines present: untouched
+    assert "NOT installed" in diagnose("ModuleNotFoundError: No module named 'scipy'")
 
 
 def test_scan_finds_planted_anomalies(tmp_path):
