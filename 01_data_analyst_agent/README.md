@@ -41,12 +41,47 @@ Each run writes `runs/<timestamp>/` with:
   data and compared in Python ("report says X, data says Y"). Vague sentences aren't scored, so the
   claim error rate measures real factual mistakes.
 - **Planted-anomaly benchmark**: `make_sample.py` hides a Pune App outage, a x100 pricing bug in Jaipur,
-  a discount → rating effect in Fashion, and missing ratings on the Website channel. `score_run.py` checks which were found.
+  a discount → rating effect in Fashion, and missing ratings on the Website channel. `score_run.py` checks which were found:
+  an anomaly only counts when one sentence of the report names the segment, the column and the effect, and the
+  matching sentence is printed so you can check it.
 
-## Experiments to put in your README
+## Results so far
+
+Real runs on `sample_data/sales.csv` with `qwen2.5:14b` in Ollama, on a 16 GB AMD GPU (about 2–3 minutes per run).
+Each version was changed because of what the previous run got wrong.
+
+| Version | What changed | Anomalies found | Questions failed | Self-fixes |
+|---|---|---|---|---|
+| v1 | Plan → code → report, no scan | 0/4 | 1 of 5 | 0 |
+| v2 | + statistical anomaly scan feeding the plan, dates parsed on load | 2/4 | 2 of 5 | 0 |
+| v3 | + one question per scan lead, error-specific retry hints, repeated code refused | **4/4** | 1 of 9 | 3 |
+
+What went wrong along the way, and what it taught:
+
+- **Without the scan the model never looks at the right slice.** v1 asked generic questions ("how does revenue
+  vary by city?") and missed all four anomalies, because each one only shows up in a combination such as
+  city + channel + week.
+- **The first fact-checker was wrong, not the model.** It reported a 91% "hallucination rate" because it
+  scored vague sentences ("revenue varies significantly") as refuted. Now only claims with a specific number or
+  name are scored, and the report shows "report says X, data says Y".
+- **Retries were wasted until they were told why.** In v2 the model reached for `scipy` (not installed) and
+  re-ran identical code three times. Error-specific hints turned those failures into 3 self-fixes in v3.
+- **Two reasonable analysts can disagree.** In v3 the report said Pune App orders fell 92.9%; the fact-checker,
+  writing its own code, got 84.6%. Both compared June 9–22 with "the previous two weeks" but chose different
+  baselines. The drop is real; the exact size depends on a choice the report didn't spell out.
+- **Finding facts isn't the same as connecting them.** The v3 report found the x100 Jaipur price bug *and* said
+  Jaipur is the top city by revenue, without noticing that the bug causes the second fact. A human reviewer still
+  has to read the report.
+
+Caveats: each version ran once, and LLM runs vary, so treat these as single samples. These three runs were
+scored with an earlier, looser version of `score_run.py` (keywords anywhere in the report); the current scorer
+is stricter.
+
+## More experiments to try
 
 | Experiment | How |
 |---|---|
+| Is 4/4 stable? | Run v3 five times and report the range of anomalies found and claim error rate |
 | Model size vs quality | Same CSV with `--model qwen2.5:7b` and `qwen2.5:14b`; compare anomalies found + claim error rate |
 | Does fact-checking matter? | Count refuted claims; edit the report prompt and see if the rate drops |
 | Does the scan matter? | Set `self.signals = []` in `agent.py` and compare anomalies found (first run without it found 0/4) |

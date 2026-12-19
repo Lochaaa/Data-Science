@@ -42,7 +42,8 @@ planted = []
 # 1) Pune App outage: almost no App orders 2025-06-10..2025-06-24
 mask = (df.city == "Pune") & (df.channel == "App") & (pd.to_datetime(df.date).between("2025-06-10", "2025-06-24"))
 df = df[~mask]
-planted.append({"id": "pune_app_outage", "keywords": [["pune"], ["app"], ["june", "jun ", "2025-06", "-06-"]],
+planted.append({"id": "pune_app_outage", "keywords": [["pune"], ["app"], ["june", "jun ", "2025-06", "-06-"],
+                ["drop", "fell", "fall", "decreas", "declin", "vanish", "collaps", "outage", "no orders", "zero", "plunge"]],
                 "desc": "Pune App orders vanish 10-24 June 2025"})
 # 2) Pricing bug: 25 Electronics orders priced 100x in Jaipur
 idx = df[(df.city == "Jaipur") & (df.category == "Electronics")].sample(25, random_state=1).index
@@ -53,7 +54,8 @@ planted.append({"id": "jaipur_price_bug", "keywords": [["jaipur"], ["unit_price"
 # 3) Heavy discounts hurt ratings in Fashion
 f = df.category == "Fashion"
 df.loc[f & (df.discount >= 0.2), "rating"] = (df.loc[f & (df.discount >= 0.2), "rating"] - 1.2).clip(1, 5)
-planted.append({"id": "fashion_discount_rating", "keywords": [["fashion"], ["discount"], ["rating"]],
+planted.append({"id": "fashion_discount_rating", "keywords": [["fashion"], ["discount"], ["rating"],
+                ["lower", "drop", "decreas", "reduc", "negative", "fall", "hurt", "worse", "declin"]],
                 "desc": "20% discounted Fashion orders have ~1.2 lower ratings"})
 # 4) Missing ratings concentrated on the Website channel
 w = df[df.channel == "Website"].sample(frac=0.3, random_state=2).index
