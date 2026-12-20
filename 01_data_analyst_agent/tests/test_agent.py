@@ -149,3 +149,21 @@ def test_helpers_handle_missing_values_and_outliers():
     assert spearman(a, b) == -1.0                      # NaN rows dropped, not propagated
     z = robust_z(pd.Series([10, 11, 9, 10, 12, 1000]))
     assert z.iloc[-1] > 8 and abs(z.iloc[0]) < 2
+
+
+def test_clean_code_splits_statements_run_together():
+    from agent import clean_code
+    one_line = ("counts = df.groupby(['city', 'channel'])['id'].count() print(counts) "
+                "top = counts.max() print('top:', top) plt.figure(figsize=(4, 3)) plt.close()")
+    fixed = clean_code(one_line)
+    assert fixed.splitlines() == ["counts = df.groupby(['city', 'channel'])['id'].count()", "print(counts)",
+                                  "top = counts.max()", "print('top:', top)", "plt.figure(figsize=(4, 3))",
+                                  "plt.close()"]
+    assert clean_code("x = 1 if y == 2 else 3") == "x = 1 if y == 2 else 3"   # valid code is untouched
+    assert clean_code("s = 'a b = c'") == "s = 'a b = c'"
+
+
+def test_compare_small_shares_are_not_waved_through():
+    assert compare(0.00013, "0.0") == "refuted"          # the real-run case: wrong share, marked verified before
+    assert compare(0.0, "0.0") == "verified"
+    assert compare(0.366, "0.366") == "verified"

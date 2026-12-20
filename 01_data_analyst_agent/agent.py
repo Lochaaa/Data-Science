@@ -12,6 +12,7 @@ run's claim error rate (a measured hallucination rate).
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import textwrap
@@ -65,11 +66,60 @@ def profile_dataframe(df: pd.DataFrame, max_cols: int = 40) -> str:
 
 def clean_code(code: str) -> str:
     """Models sometimes double-escape newlines inside JSON, giving one line full of
-    literal backslash-n sequences. Turn those back into real line breaks."""
+    literal backslash-n sequences, or drop the newlines altogether so several statements
+    run together on one line. Put the line breaks back."""
     code = str(code or "").strip()
     if "\n" not in code and "\\n" in code:
         code = code.replace("\\n", "\n").replace("\\t", "    ")
-    return code
+    try:
+        ast.parse(code)
+        return code
+    except SyntaxError:
+        pass
+    fixed = "\n".join(split_statements(line) for line in code.split("\n"))
+    try:
+        ast.parse(fixed)
+        return fixed
+    except SyntaxError:
+        return code
+
+
+_STMT_START = re.compile(r"(?:print|plt\.\w+|display)\(|(?:import|from|for|if|with|del|assert)\b|"
+                         r"[A-Za-z_][\w.]*(?:\[[^\]]*\])?\s*(?:[-+*/]?=)(?!=)")
+
+
+def split_statements(line: str) -> str:
+    """Break a line where a new statement starts at bracket depth 0, outside strings:
+    'x = f(a) print(x)' -> 'x = f(a)\nprint(x)'. Lines that already parse are left alone."""
+    try:
+        ast.parse(line.strip())
+        return line
+    except SyntaxError:
+        pass
+    indent = line[: len(line) - len(line.lstrip())]
+    out, depth, quote, i, start = [], 0, None, 0, 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == " " and depth == 0 and i > start and line[start:i].strip() and _STMT_START.match(line, i + 1):
+            prev = line[start:i].rstrip()
+            if prev and prev[-1] not in ",(+-*/=<>&|%:\\" and not prev.endswith((" and", " or", " not", " in", " if", " else")):
+                out.append(prev.strip())
+                start = i + 1
+        i += 1
+    out.append(line[start:].strip())
+    return "\n".join(indent + part for part in out if part)
 
 
 def diagnose(output: str) -> str:
@@ -90,6 +140,9 @@ def diagnose(output: str) -> str:
     if output.startswith("NaNResult"):
         return ("Your result is NaN, almost certainly because a column has missing values. Drop them first "
                 "(e.g. sub = df[['a', 'b']].dropna()), or use spearman(a, b), which drops them for you.")
+    if "SyntaxError" in output:
+        return ("Python couldn't parse your code. Put every statement on its own line (a real newline, \\n in "
+                "the JSON string), and check brackets and quotes.")
     if "unexpected character after line continuation" in output:
         return "Your code contained a literal backslash-n. Put each statement on its own real line."
     if "KeyError" in output:
@@ -132,7 +185,9 @@ def compare(stated, actual: str) -> str:
         return "uncheckable"  # a name compared with a number: the check itself is wrong
     if actual_numeric and s_num is not None:
         for cand in (a_num, a_num * 100, a_num / 100):
-            if abs(cand - s_num) <= max(0.03 * abs(s_num), 0.01):
+            # 3% relative tolerance; the absolute floor is tiny for small numbers, so a stated
+            # share of 0.00013 is not "verified" by an actual 0.0
+            if abs(cand - s_num) <= max(0.03 * abs(s_num), 0.005 if abs(s_num) >= 0.1 else 1e-5):
                 return "verified"
         return "refuted"
     s_txt, a_txt = str(stated).lower().strip(), a_str.lower()
@@ -236,6 +291,9 @@ Rules:
 - PRINT every number you will rely on, with a label (e.g. print("mean revenue:", x)).
 - Keep printed output short (use .head(10), round numbers).
 - If a chart truly helps, save it: plt.savefig(f"{{CHART_DIR}}/q{idx}.png", dpi=110, bbox_inches="tight"); plt.close()
+- Put every statement on its own line.
+- When combining conditions, wrap each one in parentheses: df[(a == 1) & ((b == 2) | (c == 3))].
+  & binds tighter than |, so a | b & c silently filters the wrong rows.
 - No file deletion, shell or network calls.
 
 Reply as JSON: {{"thought": "one line plan", "code": "python code"}}"""
