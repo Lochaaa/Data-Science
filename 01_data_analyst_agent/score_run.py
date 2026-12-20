@@ -7,8 +7,9 @@ An anomaly counts as FOUND only when a single finding of the report's narrative
 (one paragraph or bullet, with its heading; not the self-verification table or the
 code appendix) contains at least one alternative from EVERY keyword group: the
 segment, the column AND the direction or nature of the effect. A negated effect
-("no significant drop") doesn't count. It's still keyword matching, so the matching
-text is printed for you to check by eye.
+("no significant drop") doesn't count, and neither does one stated the wrong way round
+("outliers with a lower price"). It's still keyword matching, so the matching text is
+printed for you to check by eye.
 """
 from __future__ import annotations
 
@@ -59,15 +60,16 @@ def blocks(text: str) -> list[str]:
 
 def match(planted_item: dict, units: list[str]) -> str | None:
     """Return the first finding (paragraph or bullet) that hits every keyword group, unless
-    the sentence stating the effect is negated ("no significant ...")."""
+    the sentence stating the effect is negated ("no significant ...") or goes the wrong way
+    (the item's "wrong" patterns)."""
     groups = [g if isinstance(g, list) else [g] for g in planted_item["keywords"]]
-    effect = groups[-1]
+    effect, wrong = groups[-1], planted_item.get("wrong", [])
     for u in units:
         u = u.lower()
         if not all(any(alt in u for alt in g) for g in groups):
             continue
         effect_sents = [s for s in sentences(u) if any(alt in s for alt in effect)]
-        if any(not any(n in s for n in NEGATIONS) for s in effect_sents):
+        if any(not any(n in s for n in NEGATIONS) and not any(re.search(w, s) for w in wrong) for s in effect_sents):
             return u
     return None
 
@@ -92,6 +94,9 @@ def main():
           f"  ({stats.get('claims_refuted')} refuted of {checkable} checkable)")
     print(f"Cells run: {stats['cells_run']}, errors: {stats['cell_errors']}, self-fixes: {stats['self_fixes']}, "
           f"questions failed: {stats.get('questions_failed', 0)}")
+    if "answers_rejected" in stats:
+        print(f"Answers rejected and retried: {stats['answers_rejected']}, "
+              f"leads the scan had to measure itself: {stats['measured_by_scan']}")
 
 
 if __name__ == "__main__":
