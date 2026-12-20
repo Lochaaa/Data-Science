@@ -21,6 +21,55 @@ python score_run.py                              # did it find the planted anoma
 python agent.py your_data.csv --goal "Why did churn rise in Q3?" --questions 6 --model qwen2.5-coder:14b
 ```
 
+### Web app: Data Analyst Workbench
+
+```powershell
+cd 01_data_analyst_agent
+python -m venv .venv; .\.venv\Scripts\Activate.ps1   # once
+pip install -r requirements.txt
+ollama pull qwen2.5:14b                                # once; only the AI pages need Ollama
+streamlit run app.py                                   # opens http://localhost:8501
+```
+
+Upload one or more files (CSV, Excel with every sheet, Parquet) or load the sample data, pick a dataset
+and, optionally, a target column. The pages:
+
+| Page | What it does | Uses an LLM? |
+|---|---|---|
+| Data | Every table and how it was read (note lines at the top, `;` or tab separators, Excel sheets); suggested join keys between tables, and a one-click merge | No |
+| Data: enrich | For one-to-many tables (orders per customer), summarises the "many" side per key (count, sum/mean/min/max, days since last, share of each category) and joins it on. An optional cutoff date keeps later rows out of the features. On a synthetic churn set this took ROC AUC from 0.62 to 0.99 |
+| Overview | Rows, columns, missing cells, duplicates; every data-quality issue ranked by severity with a suggested fix (missing values, IDs, constant columns, numbers stored as text, skew, outliers, class imbalance, possible target leakage); full column profile | Optional AI summary |
+| Explore | Interactive distributions, relationships (scatter / box), a rank-correlation heatmap with the strongest pairs, and trends over time | No |
+| Target | Task type, target distribution or class balance, and how much each column tells you about the target (mutual information, with direction) | No |
+| Features | An editable feature-engineering plan with the reason for every step (drop IDs, date parts, imputation with missing flags, log transforms, rare-level grouping, one-hot or frequency encoding, near-duplicate columns). Apply it and download the engineered CSV and the equivalent Python script | No |
+| Models | Suggested model families for this data, with reasons; a cross-validated benchmark (dummy, linear, random forest, gradient boosting) with feature importance; K-Means silhouette and PCA when there is no target | No |
+| Trainer | Holds out a test set, tunes gradient boosting, random forest and logistic/linear models with randomised search and cross-validation, and keeps the best. Shows test scores, a confusion matrix and ROC curve (or predicted vs actual), and SHAP explanations: overall importance, how each feature's value moves predictions, and a waterfall for any single row. Download the model bundle and a model card, or score a new file in the app | No |
+| Report | One HTML file with the data-quality table, correlations, target analysis, feature steps, benchmark, tuned-model scores and SHAP importance. Small by default (charts load from the Plotly CDN) or fully offline | No |
+| AI analyst | The LLM agent below, live: scan leads, plan, every code cell with retries, report, self-check and the planted-anomaly score | Yes |
+
+Real checks on a Windows PC with an RX 9070 XT, Python 3.14 and `qwen2.5:14b`, on 20 Dec 2026:
+
+| Check | Result |
+|---|---|
+| Tests | 22 passed |
+| Agent on `sales.csv` | 4/4 planted anomalies found in 162 s; 2 of 9 questions failed (several statements on one line, repeated on retry) |
+| Agent self-check | 0 of 5 claims refuted, but one "verified" claim had the wrong baseline (Pune App share reported as 25% → 0.00013; it is about 4.4% → 0.3%), so the checker is still too lenient |
+| Trainer on nycflights13 `weather.csv`, target `temp` | Gradient boosting, test R² 0.9998, MAE 0.16 °F in 28 s. SHAP shows dew point and humidity carry almost all of it: temperature follows from them by formula, and a random split puts neighbouring hours in train and test. Drop those two columns and split by time for an honest forecast |
+
+Score new data with a downloaded model from the command line:
+
+```powershell
+python predict.py churn_model.joblib new_customers.csv   # writes new_customers_predictions.csv
+```
+
+The bundle carries the feature steps learned on the training rows (medians, kept categories, one-hot columns), so raw rows go in and unseen categories are handled. Load `.joblib` files only from sources you trust.
+
+Everything outside the AI pages is plain pandas and scikit-learn, so those numbers are computed, not
+generated. The AI analyst starts `agent.py` as a separate process and follows its `trace.jsonl`, so a run
+from the browser is the same as one from the command line and lands in `runs/`. Files sent to the agent
+are saved in `uploads/` (not committed). To use another Ollama address, set
+`$env:OLLAMA_URL = "http://host:11434"` before `streamlit run app.py`.
+
 Each run writes `runs/<timestamp>/` with:
 - `report.md`: the report, a self-verification table (✅ verified / ❌ refuted / ⚠️ uncheckable), and the code behind every finding
 - `charts/`: any plots the agent made

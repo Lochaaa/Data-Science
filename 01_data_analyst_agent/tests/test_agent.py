@@ -149,3 +149,71 @@ def test_helpers_handle_missing_values_and_outliers():
     assert spearman(a, b) == -1.0                      # NaN rows dropped, not propagated
     z = robust_z(pd.Series([10, 11, 9, 10, 12, 1000]))
     assert z.iloc[-1] > 8 and abs(z.iloc[0]) < 2
+
+
+def test_clean_code_splits_statements_run_together():
+    from agent import clean_code
+    one_line = ("counts = df.groupby(['city', 'channel'])['id'].count() print(counts) "
+                "top = counts.max() print('top:', top) plt.figure(figsize=(4, 3)) plt.close()")
+    fixed = clean_code(one_line)
+    assert fixed.splitlines() == ["counts = df.groupby(['city', 'channel'])['id'].count()", "print(counts)",
+                                  "top = counts.max()", "print('top:', top)", "plt.figure(figsize=(4, 3))",
+                                  "plt.close()"]
+    assert clean_code("x = 1 if y == 2 else 3") == "x = 1 if y == 2 else 3"   # valid code is untouched
+    assert clean_code("s = 'a b = c'") == "s = 'a b = c'"
+
+
+def test_compare_small_shares_are_not_waved_through():
+    assert compare(0.00013, "0.0") == "refuted"          # the real-run case: wrong share, marked verified before
+    assert compare(0.0, "0.0") == "verified"
+    assert compare(0.366, "0.366") == "verified"
+
+
+def test_model_cannot_replace_the_helpers():
+    from agent import drop_helper_overrides
+    code = ("import numpy as np\n"
+            "def robust_z(s):\n"
+            "    return (s - s.mean()) / s.std()\n"
+            "robust_z = lambda s: s\n"
+            "from helpers import robust_z\n"
+            "x = robust_z(df['v'])\n"
+            "print(x.max())")
+    out = drop_helper_overrides(code)
+    assert "def robust_z" not in out and "lambda" not in out and "from helpers" not in out
+    assert "x = robust_z(df['v'])" in out and "import numpy as np" in out
+
+    k = Kernel("import pandas as pd\nimport sys\nsys.path.insert(0, %r)\nfrom helpers import robust_z" % str(ROOT))
+    try:
+        k.run("robust_z = lambda s: s * 0")               # a cell that slipped one through
+        res = k.run("from helpers import robust_z\nprint(round(robust_z(pd.Series([1, 2, 3, 100])).max(), 1))")
+        assert res["ok"] and float(res["output"].strip()) > 10
+    finally:
+        k.close()
+
+
+def test_share_and_change_claims_use_the_right_denominator(tmp_path):
+    from agent import claim_expression, signed_change
+    csv = tmp_path / "d.csv"
+    rev = [10.0 + (i % 7) for i in range(196)] + [5000.0, 5200.0, 4900.0, 5100.0]
+    cat = ["Toys"] * 196 + ["Electronics"] * 3 + ["Toys"]
+    pd.DataFrame({"revenue": rev, "category": cat}).to_csv(csv, index=False)
+    k = Kernel("import pandas as pd\nimport sys\nsys.path.insert(0, %r)\nfrom helpers import robust_z\n"
+               "df = pd.read_csv(%r)" % (str(ROOT), str(csv)))
+    try:
+        def value(c):
+            res = k.run(f"__v = ({claim_expression(c, 200)})\nprint(repr(__v))")
+            assert res["ok"], res["output"]
+            return res["output"].strip()
+
+        share = {"kind": "share", "rows": "robust_z(df['revenue']).abs() > 8",
+                 "part": "df['category'] == 'Electronics'"}
+        assert value(share) == "75.0"
+        assert compare(1.5, value(share)) == "refuted"       # share of all rows, the real-run mistake
+        assert value(dict(share, rows="df['revenue'] > 0")) == "None"   # filter that keeps every row
+
+        change = {"kind": "change", "claim": "orders fell 92.9% from May to June", "before": "28", "after": "2"}
+        assert value(change) == "-92.86"
+        assert compare(signed_change(change, 92.9), "-92.86") == "verified"
+        assert compare(signed_change(dict(change, claim="a 7.14% change"), 7.14), "-92.86") == "refuted"
+    finally:
+        k.close()
