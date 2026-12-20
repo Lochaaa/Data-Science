@@ -21,26 +21,33 @@ python score_run.py                              # did it find the planted anoma
 python agent.py your_data.csv --goal "Why did churn rise in Q3?" --questions 6 --model qwen2.5-coder:14b
 ```
 
-### Web UI
+### Web app: Data Analyst Workbench
 
 ```powershell
 cd 01_data_analyst_agent
 python -m venv .venv; .\.venv\Scripts\Activate.ps1   # once
 pip install -r requirements.txt
-ollama pull qwen2.5:14b                                # once; Ollama must be running
+ollama pull qwen2.5:14b                                # once; only the AI pages need Ollama
 streamlit run app.py                                   # opens http://localhost:8501
 ```
 
-In the browser: pick the sample data or upload a CSV, optionally type a goal and choose a model
-(`qwen2.5:7b` is faster), then press **Run the agent**. You watch each step as it happens: the anomaly
-scan's leads, the plan, every code cell with its output (failed attempts and self-fixes included) and
-each claim the self-check verifies. When it finishes you get the report, the self-check table, the
-code appendix and, for the sample data, the `score_run.py` result (how many of the 4 planted anomalies
-it found). Earlier runs can be reopened from the sidebar.
+Upload one or more files (CSV, Excel with every sheet, Parquet) or load the sample data, pick a dataset
+and, optionally, a target column. The pages:
 
-The app doesn't change the agent: it starts `agent.py` as a separate process and follows the run's
-`trace.jsonl`, so a run from the browser is the same as one from the command line and lands in `runs/`.
-Uploaded files are saved in `uploads/` (not committed). To use another Ollama address, set
+| Page | What it does | Uses an LLM? |
+|---|---|---|
+| Data | Every table and how it was read (note lines at the top, `;` or tab separators, Excel sheets); suggested join keys between tables, and a one-click merge | No |
+| Overview | Rows, columns, missing cells, duplicates; every data-quality issue ranked by severity with a suggested fix (missing values, IDs, constant columns, numbers stored as text, skew, outliers, class imbalance, possible target leakage); full column profile | Optional AI summary |
+| Explore | Interactive distributions, relationships (scatter / box), a rank-correlation heatmap with the strongest pairs, and trends over time | No |
+| Target | Task type, target distribution or class balance, and how much each column tells you about the target (mutual information, with direction) | No |
+| Features | An editable feature-engineering plan with the reason for every step (drop IDs, date parts, imputation with missing flags, log transforms, rare-level grouping, one-hot or frequency encoding, near-duplicate columns). Apply it and download the engineered CSV and the equivalent Python script | No |
+| Models | Suggested model families for this data, with reasons; a cross-validated benchmark (dummy, linear, random forest, gradient boosting) with feature importance; K-Means silhouette and PCA when there is no target | No |
+| AI analyst | The LLM agent below, live: scan leads, plan, every code cell with retries, report, self-check and the planted-anomaly score | Yes |
+
+Everything outside the AI pages is plain pandas and scikit-learn, so those numbers are computed, not
+generated. The AI analyst starts `agent.py` as a separate process and follows its `trace.jsonl`, so a run
+from the browser is the same as one from the command line and lands in `runs/`. Files sent to the agent
+are saved in `uploads/` (not committed). To use another Ollama address, set
 `$env:OLLAMA_URL = "http://host:11434"` before `streamlit run app.py`.
 
 Each run writes `runs/<timestamp>/` with:
