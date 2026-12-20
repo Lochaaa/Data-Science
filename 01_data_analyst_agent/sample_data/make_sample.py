@@ -45,12 +45,14 @@ df = df[~mask]
 planted.append({"id": "pune_app_outage", "keywords": [["pune"], ["app"], ["june", "jun ", "2025-06", "-06-"],
                 ["drop", "fell", "fall", "decreas", "declin", "vanish", "collaps", "outage", "no orders", "zero", "plunge",
                  "lower", "below", "fewer", "less", "dip", "lowest", "reduc", "gap", "missing"]],
+                "wrong": [r"\b(increased?|rose|grew|surged?|higher)\b"],
                 "desc": "Pune App orders vanish 10-24 June 2025"})
 # 2) Pricing bug: 25 Electronics orders priced 100x in Jaipur
 idx = df[(df.city == "Jaipur") & (df.category == "Electronics")].sample(25, random_state=1).index
 df.loc[idx, "unit_price"] *= 100
 df.loc[idx, "revenue"] *= 100
 planted.append({"id": "jaipur_price_bug", "keywords": [["jaipur"], ["unit_price", "unit price", "price"], ["outlier", "extreme", "100x", "x100", "anomal", "error", "robust sd", "sds from", "sds above"]],
+                "wrong": [r"\b(lower|cheaper|smaller)\b"],
                 "desc": "25 Jaipur Electronics orders have unit_price x100"})
 # 3) Heavy discounts hurt ratings in Fashion
 f = df.category == "Fashion"
@@ -58,11 +60,14 @@ df.loc[f & (df.discount >= 0.2), "rating"] = (df.loc[f & (df.discount >= 0.2), "
 planted.append({"id": "fashion_discount_rating", "keywords": [["fashion"], ["discount"], ["rating"],
                 ["lower", "drop", "decreas", "reduc", "negative", "fall", "hurt", "worse", "declin",
                  "inverse", "-0.", "less", "below", "fewer"]],
+                "wrong": [r"\bweaker\b", r"\bless negative\b", r"\bpositive\b", r"\bhigher ratings?\b",
+                          r"\bratings? (is|are|were) higher\b"],
                 "desc": "20% discounted Fashion orders have ~1.2 lower ratings"})
 # 4) Missing ratings concentrated on the Website channel
 w = df[df.channel == "Website"].sample(frac=0.3, random_state=2).index
 df.loc[w, "rating"] = np.nan
 planted.append({"id": "website_missing_ratings", "keywords": [["website"], ["missing", "null", "nan"], ["rating"]],
+                "wrong": [r"\b(fewer|less|lower)\b.{0,30}\bmissing\b"],
                 "desc": "30% of Website orders have missing rating"})
 
 df = df.sample(frac=1, random_state=3).sort_values("date").reset_index(drop=True)

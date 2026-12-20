@@ -51,9 +51,11 @@ Real checks on a Windows PC with an RX 9070 XT, Python 3.14 and `qwen2.5:14b`, o
 
 | Check | Result |
 |---|---|
-| Tests | 22 passed |
-| Agent on `sales.csv` | 4/4 planted anomalies found in 162 s; 2 of 9 questions failed (several statements on one line, repeated on retry) |
-| Agent self-check | 0 of 5 claims refuted, but one "verified" claim had the wrong baseline (Pune App share reported as 25% → 0.00013; it is about 4.4% → 0.3%), so the checker is still too lenient |
+| Tests | 37 passed. The agent tests use a scripted fake model; the rows below are real runs |
+| Agent on `sales.csv`, start of the day | 4/4 planted anomalies found in 162 s; 2 of 9 questions failed (several statements on one line, repeated on retry) |
+| Agent on `sales.csv`, after the fixes (v6 below) | 4/4 and 4/4 in 132 s and 128 s; 1 of 9 and 0 of 9 questions failed |
+| Agent self-check, start of the day | 0 of 5 claims refuted, but one "verified" claim had the wrong baseline (Pune App share reported as 25% → 0.00013; it is about 4.4% → 0.3%), so the checker was too lenient |
+| Agent self-check, after the fixes | 0 of 5 and 1 of 7 claims refuted. The refuted one was a real slip: "dropped 92.86% during June", when that figure is for 9–22 June only |
 | Trainer on nycflights13 `weather.csv`, target `temp` | Gradient boosting, test R² 0.9998, MAE 0.16 °F in 28 s. SHAP shows dew point and humidity carry almost all of it: temperature follows from them by formula, and a random split puts neighbouring hours in train and test. Drop those two columns and split by time for an honest forecast |
 
 Score new data with a downloaded model from the command line:
@@ -81,20 +83,26 @@ Each run writes `runs/<timestamp>/` with:
 - **Persistent sandboxed kernel** (`kernel.py`): code runs in a child process with state kept between cells,
   a per-cell timeout, and auto-restart on hangs. One bad cell never kills the agent.
 - **Self-repair loop**: failed cells go back to the model with the traceback (up to 3 attempts), with an error-specific hint
-  (a missing module, an invented import, a NaN result). Two helpers are preloaded (`helpers.py`: `robust_z`,
-  `spearman`) because the model kept reaching for scipy and for numpy/pandas functions that don't exist.
+  (a missing module, an invented import, a NaN result). Three helpers are preloaded (`helpers.py`: `robust_z`,
+  `spearman`, `per_day`) because the model kept reaching for scipy and for numpy/pandas functions that don't exist,
+  and averaged per day over only the days that had orders. Days with no orders now count as zero.
 - **Grounded summaries**: findings may only use numbers that appear in the executed output.
 - **Anomaly scan** (`scan.py`): before planning, a fast statistical sweep flags leads: extreme values and
   where they cluster, missing data concentrated in one group, segments whose weekly volume collapses,
-  and relationships that exist only inside one group. The agent must verify these with code; the scan never
-  writes conclusions.
+  and relationships that exist only inside one group. The agent must verify these with code.
+- **Answers checked against the scan**: an answer whose numbers match nothing the scan measured for that lead is
+  rejected and retried. If three attempts fail, the scan's own code measures the lead instead, and the report says so.
+  That makes the report more reliable, but such a find is the scan's work and not the model's, so `stats.json` and
+  `score_run.py` count these cases (`measured_by_scan`).
 - **Self-verification**: every specific claim in the report (a number or a name) is recomputed from the raw
   data and compared in Python ("report says X, data says Y"). Vague sentences aren't scored, so the
-  claim error rate measures real factual mistakes.
+  claim error rate measures real factual mistakes. A check that returns True or False counts as yes or no, a check that
+  filters on the name it is meant to find proves nothing and is marked uncheckable, and a sentence that states a scan
+  lead in the wrong direction ("weaker" for "stronger") is refuted.
 - **Planted-anomaly benchmark**: `make_sample.py` hides a Pune App outage, a x100 pricing bug in Jaipur,
   a discount → rating effect in Fashion, and missing ratings on the Website channel. `score_run.py` checks which were found:
-  an anomaly only counts when one finding (a paragraph or bullet) names the segment, the column and the effect, and the
-  matching text is printed so you can check it.
+  an anomaly only counts when one finding (a paragraph or bullet) names the segment, the column and the effect
+  in the right direction, and the matching text is printed so you can check it.
 
 ## Results so far
 
@@ -108,6 +116,8 @@ Each version was changed because of what the previous run got wrong.
 | v3 | + one question per scan lead, error-specific retry hints, repeated code refused | **4/4** | 1 of 9 | 3 |
 | v3 again | same code, scored with the stricter scorer | 2/4 | 1 of 9 | 4 |
 | v4 | + preloaded `robust_z`/`spearman` helpers, scan lead passed to the code step, baselines kept inside the data's dates, report must cover every lead | **4/4 and 4/4** (2 runs) | 0 of 9, 0 of 9 | 2, 2 |
+| v5 | + answers checked against the scan, `per_day`, yes/no checks, scorer rejects wrong directions | 4/4 and 4/4, but the scan measured 2 and 3 of the 7 leads itself | 0 of 9, 0 of 9 | 3, 1 |
+| v6 | + helpers refuse wrong input, direction of correlations spelled out, circular checks ignored | **4/4 and 4/4**, all measured by the model | 1 of 9, 0 of 9 | 2, 1 |
 
 What went wrong along the way, and what it taught:
 
@@ -131,18 +141,24 @@ What went wrong along the way, and what it taught:
   *increase*. Leads now carry their direction and baselines must come from inside the data.
 - **The checker needs checking too.** In v4 the self-check "refuted" 8 claims, but 6 were correct: its check
   code compared raw prices with robust z-scores. Treat the claim error rate as a rough signal and read the table.
+- **A perfect score can hide a wrong sentence.** A run before v5 scored 4/4 although its report said the mispriced
+  Jaipur orders had a *lower* median price. The stricter scorer gives that run 3/4. A v5 run scored 4/4 and called the
+  Fashion discount–rating link "weaker" (it is -0.26 against -0.05 overall, so stronger). v6 refutes that sentence.
+- **Silent zeros are worse than errors.** The model wrote `df['revenue'].apply(robust_z)`, which scored each row
+  against itself and returned 0 for all of them. The helper now raises an error that says what to write instead.
 
-Caveats: v1–v3 each ran once and v4 twice, and LLM runs vary, so treat these as small samples. The first three rows were
-scored with an earlier, looser `score_run.py` (keywords anywhere in the report); the rest use the current one.
+Caveats: v1–v3 ran once per row and v4–v6 twice each, and LLM runs vary, so treat these as small samples. The first three rows were
+scored with an earlier, looser `score_run.py` (keywords anywhere in the report); v3 again and v4
+used a stricter one, and v5–v6 the current one, which also rejects wrong directions.
 
 ## More experiments to try
 
 | Experiment | How |
 |---|---|
-| Is 4/4 stable? | Run v3 five times and report the range of anomalies found and claim error rate |
+| Is 4/4 stable? | Run v6 five times and report the range of anomalies found and claim error rate |
 | Model size vs quality | Same CSV with `--model qwen2.5:7b` and `qwen2.5:14b`; compare anomalies found + claim error rate |
 | Does fact-checking matter? | Count refuted claims; edit the report prompt and see if the rate drops |
-| Does the scan matter? | Set `self.signals = []` in `agent.py` and compare anomalies found (first run without it found 0/4) |
+| Does the scan matter? | Set `self.scan = []` and `self.signals = []` in `agent.py` and compare anomalies found (first run without it found 0/4) |
 | Self-fix value | `stats.json → self_fixes`: how many answers would have been lost without retries |
 
 ## Safety note

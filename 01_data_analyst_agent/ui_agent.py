@@ -105,7 +105,7 @@ class StepView:
         k = events[-1]["kind"]
         if k == "start":
             return "Profiling the data, running the anomaly scan and planning questions…"
-        if k in ("plan", "cell", "finding", "gave_up"):
+        if k in ("plan", "cell", "answer_rejected", "finding", "gave_up"):
             done = sum(e["kind"] in ("finding", "gave_up") for e in events)
             if done < len(self.questions):
                 return f"Answering question {done + 1} of {len(self.questions)} with code…"
@@ -141,18 +141,23 @@ class StepView:
                 ok = e.get("ok")
                 tag = "✅ ran" if ok else "❌ failed"
                 if ok and e.get("attempt", 1) > 1:
-                    tag = "🔧 self-fixed, ran"
+                    tag = "🔧 ran on a retry"
                 st.markdown(f"**Attempt {e.get('attempt')}: {tag}** · {e.get('t', 0):.0f}s")
                 st.code(e.get("code", ""), language="python")
                 out = (e.get("output") or "").strip()
                 if out:
                     st.code(out[:1500] + ("\n…" if len(out) > 1500 else ""), language="text")
+        elif k == "answer_rejected":
+            with self._q_box(e["question"]):
+                st.warning(f"**Answer rejected:** {e.get('reason', '').splitlines()[0]}")
         elif k == "gave_up":
             with self._q_box(e["question"]):
                 st.error("Gave up after the maximum number of attempts.")
         elif k == "finding":
             with self._q_box(e["question"]):
                 st.success(f"**Finding:** {e.get('finding', '')}")
+                if e.get("measured_by_scan"):
+                    st.caption("The model's own code didn't reproduce this lead, so the scan's code measured it.")
         elif k == "report_written":
             with self.box:
                 st.markdown(f"#### :material/description: Report written ({e.get('chars', 0):,} characters)")

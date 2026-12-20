@@ -24,7 +24,7 @@ import pandas as pd
 
 from kernel import Kernel
 from llm import LLM
-from scan import load_csv, scan_signals
+from scan import load_csv, scan_leads
 
 SYSTEM = ("You are a careful senior data analyst. You only state facts you have computed. "
           "You write short, correct pandas code. You always answer in the JSON format requested.")
@@ -122,8 +122,8 @@ def split_statements(line: str) -> str:
     return "\n".join(indent + part for part in out if part)
 
 
-HELPERS = ("robust_z", "spearman")
-HELPER_IMPORT = "from helpers import robust_z, spearman"
+HELPERS = ("robust_z", "spearman", "per_day")
+HELPER_IMPORT = "from helpers import robust_z, spearman, per_day"
 
 
 def drop_helper_overrides(code: str) -> str:
@@ -172,6 +172,14 @@ def diagnose(output: str) -> str:
         hint = (" Series.mad() was removed from pandas; use robust_z(series) instead."
                 if m.group(1) == "mad" else "")
         return f"'{m.group(1)}' is not a method of that object.{hint} Use only standard pandas/numpy methods."
+    if output.startswith("EmptyDaysSkipped"):
+        return ("Use per_day(sub['date'], start, end) for an average per day, with the start and end of the period "
+                "you mean: it counts days with no rows as 0.")
+    if output.startswith("DisagreesWithScan"):
+        return ("Check your filter first: print how many rows it keeps. Measure exactly the pattern in the scan lead, "
+                "in the same segment, and print that number. For extreme values: ext = df[robust_z(df[col]).abs() > 8] "
+                "(the whole column, never .apply), then the share is (ext[group] == value).mean() * 100, "
+                "divided by the extreme rows and not by all rows.")
     if output.startswith("NaNResult"):
         return ("Your result is NaN, almost certainly because a column has missing values. Drop them first "
                 "(e.g. sub = df[['a', 'b']].dropna()), or use spearman(a, b), which drops them for you.")
@@ -207,12 +215,133 @@ def _to_number(x):
         return None
 
 
-def compare(stated, actual: str) -> str:
+_PER_PERIOD = re.compile(r"\.dt\.(?:date\b|normalize\(|floor\(|to_period\()")
+_CALENDAR_PART = re.compile(r"\.dt\.(?:year|quarter|month|month_name|day|dayofweek|day_of_week|weekday|day_name|hour)\b")
+_FILLED = re.compile(r"\b(?:per_day|reindex|resample|asfreq|date_range)\(")
+
+
+def skips_empty_days(code: str, date_cols: list[str]) -> bool:
+    """True when code averages counts or totals per day (or week) of a filtered table without
+    filling the empty days: groupby and value_counts only return days that have rows, so an
+    outage looks mild. The full table (`df`) is exempt: a day missing from all data isn't a zero."""
+    if not date_cols:
+        return False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    dates = "|".join(re.escape(c) for c in date_cols)
+    by_date = re.compile(rf"groupby\((?:by=)?\[?[^()]*'(?:{dates})'|\['(?:{dates})'\]\.(?:value_counts|nunique)\(")
+    whole = re.compile(rf"df(?:\.groupby\((?:by=)?(?:'(?:{dates})'|df\['(?:{dates})'\][^,\[\]]*)\)|\['(?:{dates})'\])")
+
+    def periodic(node, methods) -> bool:
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in methods):
+            return False
+        src = ast.unparse(node)
+        per_period = _PER_PERIOD.search(src) or (by_date.search(src) and not _CALENDAR_PART.search(src))
+        return bool(per_period and not _FILLED.search(src) and not whole.match(src))
+
+    totals = ("value_counts", "size", "count", "sum")
+    counted: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+            counted = counted | names if periodic(node.value, totals) else counted - names
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("mean", "median", "min")):
+            base = node.func.value
+            if periodic(base, totals) or (isinstance(base, ast.Name) and base.id in counted):
+                return True
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and periodic(node.right, ("nunique",)):
+            return True
+    return False
+
+
+def numbers_in(text: str) -> list[float]:
+    return [float(x.replace(",", "")) for x in
+            re.findall(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?(?!\w)", str(text), re.I)]
+
+
+def agrees_with_lead(lead: dict, output: str) -> bool:
+    """Does the output contain at least one of the values the scan measured? Shares may be
+    printed as 99.3 or 0.993. Dates are removed first, so their digits can't match."""
+    nums = numbers_in(re.sub(r"\d{4}-\d{2}(?:-\d{2})?", " ", output))
+    for want in lead["values"]:
+        tol = max(0.03 * abs(want), 0.006 if abs(want) < 1 else 0)
+        if any(abs(x - want) <= tol for x in nums):
+            return True
+    shares = {"extreme": lead["values"][1:], "missing": lead["values"][:1],
+              "volume": lead["values"][2:]}.get(lead["kind"], [])
+    return any(want and abs(abs(x) * 100 - want) <= 0.03 * abs(want) for x in nums for want in shares) or (
+        lead["kind"] == "volume" and any(abs(-x - lead["values"][3]) <= 0.03 * lead["values"][3] for x in nums))
+
+
+def direction_errors(text: str, leads: list[dict]) -> list[dict]:
+    """Sentences that state a scan lead the wrong way round, e.g. price outliers with "a lower
+    median price". Only sentences naming the lead's column and segment are judged."""
+    def plain(x):
+        return str(x).lower().replace("_", " ")
+    out = []
+    # "weaker in Electronics, whereas it is stronger in Groceries" is two statements
+    for sent in re.split(r"\n+|(?<=[.!?])\s+|;\s+|,?\s+(?:whereas|while|but)\s+", text):
+        s = plain(sent)
+        for lead in leads:
+            cols = [plain(c) for c in (lead["column"] if isinstance(lead["column"], tuple) else (lead["column"],))]
+            about = all(re.search(rf"\b{re.escape(plain(v))}\b", s) for v in lead["segment"].values())
+            if lead["kind"] == "volume":
+                about = about and re.search(r"order|volume", s)
+            else:
+                about = about and all(c in s for c in cols)
+            if lead["kind"] == "extreme":
+                about = about and re.search(r"extreme|outlier|robust sd", s) and "correlation" not in s
+            elif lead["kind"] == "correlation":
+                about = about and re.search(r"correlation|relationship|link|association", s)
+            judged = s
+            if lead["kind"] == "correlation":  # "higher discounts go with lower ratings" is about the columns
+                judged = re.sub(rf"\b(?:higher|lower)\s+(?:{'|'.join(map(re.escape, cols))})", " ", s)
+            m = re.search(lead["wrong"], judged) if about else None
+            if m:
+                out.append({"claim": sent.strip(" -*#"), "stated": m.group(), "actual": lead["measured"],
+                            "check": "direction of the scan lead", "verdict": "refuted"})
+                break
+    return out
+
+
+def _compare_yes_no(stated, actual: bool, expr: str) -> str:
+    """A check that returned True or False. It only says something about the claim if it tests the
+    value the claim states: 'a < b' being True doesn't confirm 'fell to 2.0'."""
+    s = str(stated).strip().lower()
+    if s in ("true", "yes", "false", "no"):
+        return "verified" if (s in ("true", "yes")) == actual else "refuted"
+    days = re.findall(r"\d{4}-\d{2}-\d{2}", s)
+    n = _to_number(stated)
+    if days:
+        tested = all(d in expr for d in days)
+    elif n is not None:
+        tested = any(abs(x - v) < 1e-9 for x in numbers_in(expr) for v in (n, n / 100))
+    else:
+        tested = bool(s) and s in expr.lower()
+    return ("verified" if actual else "refuted") if tested else "uncheckable"
+
+
+def is_circular(stated, expr: str) -> bool:
+    """A check that filters on the very name it should find: df[df.city == 'Pune']['city'].iloc[0]
+    is 'Pune' whatever the data says."""
+    if not isinstance(stated, str) or re.search(r"\d", stated) or not stated.strip():
+        return False
+    name = re.escape(stated.strip())
+    return bool(re.search(rf"(?:==\s*|isin\(\[)['\"]{name}['\"]", expr, re.I))
+
+
+def compare(stated, actual: str, expr: str = "") -> str:
     """verified / refuted / uncheckable. Numbers: 3% tolerance, and a stated '12%' matches 0.12.
-    Names: case-insensitive containment either way."""
+    Names: case-insensitive containment either way. True/False: see _compare_yes_no."""
     if stated is None or actual is None:
         return "uncheckable"
     a_str = str(actual).strip("'\"")
+    if a_str in ("True", "False"):
+        return _compare_yes_no(stated, a_str == "True", expr)
     s_num, a_num = _to_number(stated), _to_number(a_str)
     looks_numeric = isinstance(stated, (int, float)) or bool(re.fullmatch(r"[\s₹Rs.,%\d+-]+", str(stated) or "x"))
     actual_numeric = a_num is not None and re.fullmatch(r"[\s\d.,eE+-]+", a_str) is not None
@@ -289,15 +418,18 @@ class DataAnalystAgent:
             CHART_DIR = {str(self.chart_dir.resolve())!r}
             df = load_csv({self.csv_path!r})  # date columns arrive as datetime64
 
-            from helpers import robust_z, spearman
+            from helpers import robust_z, spearman, per_day
         """)
         self.kernel = Kernel(setup, timeout=cell_timeout)
         self.df = load_csv(self.csv_path)
         self.profile = profile_dataframe(self.df)
-        self.signals = scan_signals(self.df)
+        self.date_cols = [c for c in self.df.columns if pd.api.types.is_datetime64_any_dtype(self.df[c])]
+        self.scan = {lead["text"]: lead for lead in scan_leads(self.df)}
+        self.signals = list(self.scan)
         self.findings: list[dict] = []
         self.leads: dict[str, str] = {}
-        self.stats = {"cells_run": 0, "cell_errors": 0, "self_fixes": 0, "questions_failed": 0}
+        self.stats = {"cells_run": 0, "cell_errors": 0, "self_fixes": 0, "questions_failed": 0,
+                      "answers_rejected": 0, "measured_by_scan": 0}
 
     # ---- 1. plan ----------------------------------------------------------
     def plan(self) -> list[str]:
@@ -334,6 +466,7 @@ Reply as JSON: {{"signal_questions": ["...", ...], "general_questions": ["...", 
     def answer(self, question: str, idx: int) -> dict | None:
         history, prev_code = "", ""
         lead = self.leads.get(question)
+        scan = self.scan.get(lead)
         lead_text = (f"This question tests an automated scan lead: \"{lead}\"\n"
                      "Measure that exact pattern. Any baseline (other cities, other weeks) must come from dates "
                      "INSIDE the data's range shown in the profile; never compare with a period that has no data.\n"
@@ -350,8 +483,11 @@ Rules:
 - ONLY pandas, numpy and matplotlib are installed. No scipy, sklearn, statsmodels or seaborn.
 - Ready-made helpers: robust_z(series) returns robust z-scores, so "more than 8 robust SDs from the median"
   is robust_z(df[col]).abs() > 8 (never compare raw values with robust_z);
-  spearman(a, b) gives a rank correlation that ignores missing values. Don't import other helpers,
-  and don't define your own robust_z or spearman: use the ones provided.
+  spearman(a, b) gives a rank correlation that ignores missing values;
+  per_day(sub['date'], start, end) gives the average rows per calendar day and counts empty days as 0.
+  Don't import other helpers, and don't define your own versions: use the ones provided.
+- For an average per day or week of a SEGMENT use per_day: groupby and value_counts skip days with no rows,
+  so their mean hides a drop to zero.
 - Columns may contain missing values (NaN): drop them before correlations or numpy functions.
 - "What share of X belongs to Y" means count(X and Y) / count(X), not divided by all rows.
 - Date columns are ALREADY datetime64: use df['date'].dt.to_period('M'), .dt.month, etc. Don't re-parse.
@@ -377,14 +513,33 @@ Reply as JSON: {{"thought": "one line plan", "code": "python code"}}"""
             self.stats["cells_run"] += 1
             self.tracer.log("cell", question=question, attempt=attempt, ok=res["ok"],
                             code=code, output=res["output"][:2000])
+            rejected = None  # the code ran, but its answer can't be right
             if res["ok"] and res["output"].strip():
-                if attempt > 1:
-                    self.stats["self_fixes"] += 1
-                return self.summarise(question, code, res["output"], idx)
-            self.stats["cell_errors"] += 1
-            reason = res["output"][-1500:] if not res["ok"] else "The cell printed nothing. Print the results."
+                if skips_empty_days(code, self.date_cols):
+                    rejected = "EmptyDaysSkipped: the average only covers days that have rows; days with none were left out."
+                elif scan and not agrees_with_lead(scan, res["output"]):
+                    rejected = (f"DisagreesWithScan: none of your numbers match what the scan measured.\n"
+                                f"Scan lead: {lead}\nYour output:\n{res['output'][:600]}")
+                if not rejected:
+                    if attempt > 1:
+                        self.stats["self_fixes"] += 1
+                    return self.summarise(question, code, res["output"], idx)
+                self.stats["answers_rejected"] += 1
+                self.tracer.log("answer_rejected", question=question, attempt=attempt, reason=rejected)
+            else:
+                self.stats["cell_errors"] += 1
+            reason = rejected or (res["output"][-1500:] if not res["ok"] else "The cell printed nothing. Print the results.")
             history = (f"\nYour previous attempt #{attempt}:\n```python\n{code}\n```\nIt failed with:\n{reason}\n"
                        f"HOW TO FIX: {diagnose(reason)}\nWrite DIFFERENT code; repeating the same code will fail again.\n")
+        if scan:
+            # the scan already knows how to measure its own lead: use that rather than lose it, and say so
+            res = self.kernel.run(HELPER_IMPORT + "\n" + scan["code"])
+            if res["ok"]:
+                self.stats["measured_by_scan"] += 1
+                f = {"question": question, "lead": lead, "code": scan["code"], "output": res["output"],
+                     "finding": scan["measured"], "interesting": True, "chart": None, "measured_by_scan": True}
+                self.tracer.log("finding", question=question, finding=f["finding"], measured_by_scan=True)
+                return f
         self.stats["questions_failed"] += 1
         self.tracer.log("gave_up", question=question)
         return None
@@ -416,6 +571,8 @@ Reply as JSON: {{"finding": "...", "interesting": true/false}}"""
     def write_report(self) -> str:
         bullets = "\n".join(f"{i+1}. Q: {f['question']}\n"
                             + (f"   Scan lead it tested: {f['lead']}\n" if f.get("lead") else "")
+                            + (f"   Measured directly: {self.scan[f['lead']]['measured']}\n"
+                               if f.get("lead") in self.scan else "")
                             + f"   Finding: {f['finding']}"
                             for i, f in enumerate(self.findings))
         prompt = f"""You analysed a dataset. Goal: {self.goal}
@@ -431,7 +588,8 @@ Write a concise markdown report with sections:
 ## Caveats and next steps
 
 Use ONLY numbers from the findings above. Do not invent figures. Don't drop a finding because it is
-small or negative: a correlation of -0.25 vs -0.05 overall is a finding. Prefer specific, checkable statements
+small or negative: a correlation of -0.25 vs -0.05 overall is a finding. Where a finding has a
+"Measured directly" line, keep its direction (HIGHER/LOWER, STRONGER/WEAKER), and trust it if the finding disagrees. Prefer specific, checkable statements
 ("Pune App orders fell from X/week to Y/week in June") over vague ones ("revenue varies significantly").
 Reply as JSON: {{"markdown": "..."}}"""
         md = self.llm.json(prompt, system=SYSTEM).get("markdown", "")
@@ -455,6 +613,8 @@ For each claim give:
 - "stated": the value the report states (a number like 1234.5, or a name like "Mumbai")
 - "expression": ONE pandas expression (no assignments) on `df` that computes the TRUE value of that
   same quantity. It must return a single number or a single name, not a table. Use round(x, 2), not x.round(2).
+  Return the value itself, never True/False. For an average per day use per_day(sub['date'], start, end):
+  a groupby or value_counts mean leaves out days with no rows.
   The helpers robust_z(series) and spearman(a, b) are available. robust_z returns z-scores, so rows
   "more than 8 robust SDs from the median" are df[robust_z(df[col]).abs() > 8]; never compare raw values
   with robust_z. For "X% of those rows are in Y", divide within those rows, not by all of df.
@@ -481,18 +641,35 @@ Reply as JSON: {{"claims": [{{"claim": "...", "stated": ..., "expression": "..."
                 self.tracer.log("fact_check", claim=c.get("claim", ""), stated=stated, actual=None,
                                 verdict="uncheckable")
                 continue
-            res = self._eval_claim(expr)
-            if not (res["ok"] and "__VALUE__" in res["output"]):
-                expr = self._repair_expression(c, expr, res["output"]) or expr
-                res = self._eval_claim(expr)
-            actual, verdict = None, "uncheckable"
-            if res["ok"] and "__VALUE__" in res["output"]:
-                actual = res["output"].split("__VALUE__", 1)[1].strip()
-                verdict = compare(signed_change(c, stated), actual)
+            actual, verdict, problem = self._check(c, stated, expr)
+            if problem:
+                expr = self._repair_expression(c, expr, problem) or expr
+                actual, verdict, _ = self._check(c, stated, expr)
             results.append({"claim": c.get("claim", ""), "stated": stated, "actual": actual,
                             "check": expr, "verdict": verdict})
-            self.tracer.log("fact_check", claim=c.get("claim", ""), stated=stated, actual=actual, verdict=verdict)
+            self.tracer.log("fact_check", claim=c.get("claim", ""), stated=stated, actual=actual, verdict=verdict,
+                            check=expr)
+        for r in direction_errors(report_md, list(self.scan.values())):
+            results.append(r)
+            self.tracer.log("fact_check", **r)
         return results
+
+    def _check(self, c: dict, stated, expr: str):
+        """(actual value, verdict, problem). A problem means the check itself is no good."""
+        if skips_empty_days(expr, self.date_cols):
+            return None, "uncheckable", ("The average leaves out days with no rows. "
+                                         "Use per_day(sub['date'], start, end), which counts them as 0.")
+        res = self._eval_claim(expr)
+        if not (res["ok"] and "__VALUE__" in res["output"]):
+            return None, "uncheckable", res["output"]
+        actual = res["output"].split("__VALUE__", 1)[1].strip()
+        if is_circular(stated, expr) and actual not in ("True", "False"):
+            return actual, "uncheckable", (f"The check filters on {stated!r} and then finds {stated!r}, which proves "
+                                           "nothing. Compute it from all groups, e.g. with groupby and idxmax.")
+        verdict = compare(signed_change(c, stated), actual, expr)
+        if actual in ("True", "False") and verdict == "uncheckable":
+            return actual, verdict, "It returned True/False without testing the stated value. Return the value itself."
+        return actual, verdict, None
 
     def _eval_claim(self, expr: str) -> dict:
         return self.kernel.run(f"{HELPER_IMPORT}\n__v = ({expr})\nprint('__VALUE__', repr(__v.item() if hasattr(__v, 'item') else __v))")
@@ -552,6 +729,8 @@ Reply as JSON: {{"expression": "..."}}"""
         md += ["", "## Appendix: the code behind each finding", ""]
         for i, f in enumerate(self.findings, 1):
             md += [f"### {i}. {f['question']}", "", f"**Finding:** {f['finding']}", ""]
+            if f.get("measured_by_scan"):
+                md += ["_The model's own code didn't reproduce this lead, so the scan's code measured it._", ""]
             if f["chart"]:
                 md += [f"![chart]({f['chart']})", ""]
             md += ["```python", f["code"], "```", "", "<details><summary>Output</summary>", "",

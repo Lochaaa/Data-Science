@@ -2,16 +2,18 @@
 Run from the project folder:  python -m pytest -q
 """
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agent import DataAnalystAgent, compare  # noqa: E402
-from scan import load_csv, scan_signals  # noqa: E402
+from scan import load_csv, scan_leads, scan_signals  # noqa: E402
 from kernel import Kernel  # noqa: E402
 from llm import ScriptedLLM, extract_json  # noqa: E402
 
@@ -217,3 +219,156 @@ def test_share_and_change_claims_use_the_right_denominator(tmp_path):
         assert compare(signed_change(dict(change, claim="a 7.14% change"), 7.14), "-92.86") == "refuted"
     finally:
         k.close()
+
+
+@pytest.fixture(scope="module")
+def sales():
+    subprocess.run([sys.executable, str(ROOT / "sample_data" / "make_sample.py")], check=True, capture_output=True)
+    return load_csv(str(ROOT / "sample_data" / "sales.csv"))
+
+
+def _lead(df, kind, word):
+    return next(x for x in scan_leads(df) if x["kind"] == kind and word in x["text"])
+
+
+def test_per_day_counts_empty_days():
+    from helpers import per_day
+    days = pd.Series(pd.to_datetime(["2025-06-18 09:00", "2025-06-18 20:00", None]))
+    assert per_day(days, "2025-06-09", "2025-06-22") == pytest.approx(2 / 14)
+
+
+def test_averages_that_skip_empty_days_are_caught():
+    from agent import skips_empty_days
+    bad = [  # the first is the real-run code: it reported 2.0 a day instead of 0.14
+        "x = pune[(pune['date'] >= '2025-06-09')]['date'].dt.date.value_counts().mean()",
+        "daily = pune.groupby('date').size()\nprint(daily.mean())",
+        "print(pune.groupby(pune['date'].dt.date)['order_id'].count().median())",
+        "print(df[df['city'] == 'Pune'].groupby('date')['revenue'].sum().mean())",
+        "print(len(pune) / pune['date'].nunique())",
+        "print(df.groupby(['city', 'date']).size().mean())",
+    ]
+    good = [
+        "print(per_day(pune['date'], '2025-06-09', '2025-06-22'))",
+        "daily = pune.groupby('date').size()\n"
+        "daily = daily.reindex(pd.date_range('2025-06-09', '2025-06-22'), fill_value=0)\nprint(daily.mean())",
+        "print(df.groupby('date').size().mean())",                # every day of the data has rows
+        "print(df.groupby('city')['revenue'].mean())",
+        "print(pune.groupby('date')['revenue'].mean())",
+        "print(pune.groupby(pune['date'].dt.month)['revenue'].sum().mean())",
+    ]
+    assert [c for c in bad if not skips_empty_days(c, ["date"])] == []
+    assert [c for c in good if skips_empty_days(c, ["date"])] == []
+    assert not skips_empty_days(bad[0], [])
+
+
+def test_lead_code_reproduces_its_own_values(sales):
+    from agent import HELPER_IMPORT, agrees_with_lead
+    k = Kernel(f"import sys\nsys.path.insert(0, {str(ROOT)!r})\nimport pandas as pd\nfrom scan import load_csv\n"
+               f"df = load_csv({str(ROOT / 'sample_data' / 'sales.csv')!r})")
+    try:
+        leads = scan_leads(sales)
+        assert {x["kind"] for x in leads} == {"extreme", "missing", "volume", "correlation"}
+        for lead in leads:
+            res = k.run(HELPER_IMPORT + "\n" + lead["code"])
+            assert res["ok"], res["output"]
+            assert agrees_with_lead(lead, res["output"]), (lead["text"], res["output"])
+    finally:
+        k.close()
+
+
+def test_answers_that_contradict_the_scan_are_spotted(sales):
+    from agent import agrees_with_lead
+    revenue = _lead(sales, "extreme", "'revenue'")
+    assert not agrees_with_lead(revenue, "share of extreme orders in Electronics: 0.0")           # real run
+    assert not agrees_with_lead(revenue, "Percentage: 19.89935956084172\nextreme values: 17488")  # real run
+    assert agrees_with_lead(revenue, "percentage: 99.32885906040269")
+    assert agrees_with_lead(revenue, "share: 0.9933")
+    price = _lead(sales, "extreme", "'unit_price'")
+    assert not agrees_with_lead(price, "Median Jaipur: 1433.225\nMedian other cities: 1441.35")   # real run
+    pune = _lead(sales, "volume", "Pune")
+    for ok in ("Percentage decrease: 92.86", "change: -92.86", "change: -0.9286", "orders: 2", "share: 0.003"):
+        assert agrees_with_lead(pune, ok), ok
+    assert not agrees_with_lead(pune, "average 2025-06-09 to 2025-06-22: 4.0\naverage before: 2.19")  # real run
+    fashion = _lead(sales, "correlation", "Fashion")
+    assert agrees_with_lead(fashion, "corr -0.26") and not agrees_with_lead(fashion, "corr 0.26")
+
+
+def test_wrong_direction_in_the_report_is_flagged(sales):
+    from agent import direction_errors
+    leads = scan_leads(sales)
+    wrong = ("- Extreme values in 'unit_price' (25 orders, 100% in city='Jaipur', 100% in category='Electronics') "
+             "have a lower median unit price.\n- Pune App order volume increased in June.")
+    assert [e["stated"] for e in direction_errors(wrong, leads)] == ["lower", "increased"]
+    right = ("- 25 extreme unit_price values, all in Jaipur Electronics, are far higher than the median.\n"
+             "- The median unit_price in Jaipur is slightly lower than in other cities.\n"
+             "- Pune App orders fell to 0.14 a day.\n- 30% of Website orders have a missing rating, higher than overall.\n"
+             "- In Fashion the rank correlation of discount and rating is more negative than overall.\n"
+             "- In Electronics the rank correlation of unit_price and revenue is lower than overall.\n"
+             "The correlation between 'unit_price' and 'revenue' is weaker within 'Electronics', whereas the "
+             "correlation between 'quantity' and 'revenue' is stronger within 'Groceries'.")
+    assert direction_errors(right, leads) == []
+    fine = ("The relationship between 'discount' and 'rating' is more negative within 'Fashion' than overall, "
+            "suggesting that higher discounts may lead to lower ratings.")
+    assert direction_errors(fine, leads) == []
+    real = ("The relationship between 'discount' and 'rating' is weaker in 'Fashion' compared to the overall dataset, "
+            "indicating that discounts may not influence customer ratings as much in this category.")
+    assert [e["stated"] for e in direction_errors(real, leads)] == ["weaker"]      # -0.26 vs -0.05: stronger
+    assert "STRONGER negative" in _lead(sales, "correlation", "Fashion")["measured"]
+    assert "WEAKER positive" in _lead(sales, "correlation", "Electronics")["measured"]
+    assert "148 of them in category='Electronics'" in _lead(sales, "extreme", "'revenue'")["measured"]
+
+
+def test_yes_no_checks():
+    span = "2025-06-09 to 2025-06-22"
+    expr = "len(df[df['date'].between('2025-06-09', '2025-06-22')]) < 0.25 * 30"
+    assert compare(span, "True", expr) == "verified"            # real run: a true claim marked refuted
+    assert compare(span, "False", expr) == "refuted"
+    assert compare("25%", "True", expr) == "verified"
+    assert compare(2.0, "True", "a.mean() < b.mean()") == "uncheckable"   # doesn't test the 2.0
+    assert compare("yes", "True") == "verified" and compare(False, "True") == "refuted"
+
+
+def test_scorer_rejects_the_wrong_direction(sales):
+    from score_run import blocks, match
+    planted = {p["id"]: p for p in json.loads((ROOT / "sample_data" / "planted.json").read_text())}
+    price, pune, fashion = (planted[k] for k in ("jaipur_price_bug", "pune_app_outage", "fashion_discount_rating"))
+    assert match(price, blocks("- Extreme values in 'unit_price' (25 orders, 100% in Jaipur) have a lower median unit price.")) is None
+    assert match(price, blocks("- 25 extreme unit_price values in Jaipur, about 100 times higher than normal."))
+    assert match(pune, blocks("- Pune App orders increased in June 2025, the lowest weeks aside.")) is None
+    assert match(fashion, blocks("- In Fashion, discount and rating have a weaker negative correlation, -0.26.")) is None
+    assert match(fashion, blocks("- In Fashion, the link between discount and rating is weaker, with less influence.")) is None
+    assert match(fashion, blocks("- In Fashion, a higher discount goes with a lower rating."))
+
+
+def test_contradicting_answers_are_retried_then_measured_directly(sales, tmp_path):
+    """The model answers one lead wrongly three times: each is rejected, then the scan measures it."""
+    replies = [json.dumps({"signal_questions": ["Q lead 1"], "general_questions": []})]
+    replies += [json.dumps({"code": f"print('share:', 0.0 * {i} * len(df))"}) for i in (1, 2, 3)]
+    replies += [json.dumps({"markdown": "## Anomalies\n- done"}), json.dumps({"claims": []})]
+    agent = DataAnalystAgent(str(ROOT / "sample_data" / "sales.csv"), llm=ScriptedLLM(replies),
+                             out_dir=str(tmp_path / "runs"), cell_timeout=20)
+    report = agent.run()
+    stats = json.loads((report.parent / "stats.json").read_text())
+    assert stats["answers_rejected"] == 3 and stats["measured_by_scan"] == 1
+    assert stats["questions_failed"] == 0 and stats["cell_errors"] == 0
+    assert "didn't reproduce this lead" in report.read_text(encoding="utf-8")
+
+
+def test_helpers_refuse_input_that_would_give_a_silent_zero():
+    from helpers import per_day, robust_z
+    col = pd.Series([10.0, 11, 9, 10, 12, 1000])
+    with pytest.raises(TypeError, match="whole column"):
+        col.apply(robust_z)
+    days = pd.DataFrame({"date": pd.to_datetime(["2025-06-18"] * 3), "quantity": [1, 2, 3]})
+    for wrong in (days, days["quantity"], days.groupby("date").size()):
+        with pytest.raises(TypeError, match="date column"):
+            per_day(wrong, "2025-06-09", "2025-06-22")
+    assert per_day(days["date"], "2025-06-18", "2025-06-19") == 1.5
+
+
+def test_circular_name_checks_do_not_count():
+    from agent import is_circular
+    assert is_circular("Pune", "df[(df['city'] == 'Pune') & (df['channel'] == 'App')]['city'].unique()[0]")  # real run
+    assert not is_circular("Jaipur", "df.groupby('city')['revenue'].sum().idxmax()")
+    assert not is_circular("Jaipur", "df[df['category'] == 'Electronics']['city'].mode()[0]")
+    assert not is_circular(30, "df[df['channel'] == 'Website']['rating'].isna().mean()")
