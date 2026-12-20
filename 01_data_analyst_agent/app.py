@@ -24,6 +24,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1  # noqa: F401  (report preview)
 
 import ui_agent
 from eda import (category_target_table, column_kind, correlations, datetime_summary, overview, profile_columns,
@@ -37,7 +38,7 @@ st.set_page_config(page_title="Data Analyst Workbench", page_icon=":material/ana
 # Validated categorical order (dataviz reference palette); sequential blue; diverging red <-> gray <-> blue.
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 DIVERGING = [[0, "#c43a3b"], [0.25, "#f09a9a"], [0.5, "#9e9e9e"], [0.75, "#84b9f3"], [1, "#1757ac"]]
-SEV_LABEL = {"high": "🔴 High", "medium": "🟠 Medium", "low": "🔵 Low"}
+SEV_LABEL = {"high": "High", "medium": "Medium", "low": "Low"}
 
 st.markdown("""
 <style>
@@ -86,9 +87,8 @@ def reset_results() -> None:
 def add_tables(new: list[Table]) -> None:
     for t in new:
         tables()[t.name] = t
-    if new:
-        st.session_state.active = new[0].name
-        st.session_state.target = None
+    if new:  # widget keys can't change after their widgets are drawn: apply on the next run
+        st.session_state._next = {"active": new[0].name, "target": None}
         reset_results()
 
 
@@ -155,6 +155,7 @@ def none_label(c):
 # Sidebar: data in, dataset and target choice (shared by every page)
 # --------------------------------------------------------------------------- #
 def sidebar() -> None:
+    st.session_state.update(st.session_state.pop("_next", {}))
     with st.sidebar:
         st.markdown("### :material/analytics: Data Analyst Workbench")
         st.caption("EDA, feature engineering and model baselines for any tabular data, plus a local AI analyst.")
@@ -176,6 +177,7 @@ def sidebar() -> None:
             t = read_upload("sales.csv", ui_agent.SAMPLE.read_bytes())[0]
             t.name, t.notes = "sample: sales", ["4 planted anomalies"]
             add_tables([t])
+        st.session_state.update(st.session_state.pop("_next", {}))  # the dataset/target widgets come next
         if tables():
             st.divider()
             names = list(tables())
@@ -246,9 +248,65 @@ def page_data() -> None:
                     add_tables([Table(f"{left} + {right}", m, "merge", [f"{how} join on {on}"])])
                     st.rerun()
 
+    if len(tables()) > 1:
+        enrich_section()
+
     name, df = active()
     st.markdown(f"##### Preview · {name}")
     st.dataframe(df.head(200), width="stretch", height=320)
+
+
+def enrich_section() -> None:
+    from relations import default_prefix, enrich, enrich_code, find_relations, summarise_new
+    rels = find_relations(list(tables().values()))
+    if not rels:
+        return
+    st.markdown("##### Enrich with related tables")
+    st.caption("A one-to-many table (e.g. orders per customer) can't be merged row by row for modelling. "
+               "Instead, summarise it per key (how many, how much, how recently, what mix) and join those columns on.")
+    labels = [f"{r['child']} → {r['parent']} on {r['key']} (≈{r['rows_per_key']} rows each)" for r in rels]
+    with st.container(border=True):
+        c1, c2 = st.columns([2, 1])
+        i = c1.selectbox("Relationship", range(len(rels)), format_func=lambda j: labels[j])
+        rel = rels[i]
+        parent, child = tables()[rel["parent"]].df, tables()[rel["child"]].df
+        prefix = c2.text_input("Column prefix", default_prefix(rel["child"]))
+        dates = [c for c in child.columns if column_kind(child[c]) == "datetime"]
+        c3, c4, c5 = st.columns([1, 1, 1], vertical_alignment="bottom")
+        date_col = c3.selectbox("Date column (for recency)", [None] + dates, format_func=none_label,
+                                index=1 if dates else 0)
+        use_cut = c4.toggle("Only use rows up to a cutoff date", disabled=date_col is None,
+                            help="Set it to the date you would make the prediction, so no future rows leak into "
+                                 "the features.")
+        cutoff = None
+        if use_cut and date_col:
+            d = child[date_col].dropna()
+            cutoff = c5.date_input("Cutoff", value=d.quantile(0.8).date(), min_value=d.min().date(),
+                                   max_value=d.max().date())
+        if st.button("Add summary features", type="primary", icon=":material/join_inner:"):
+            enriched, cols = enrich(parent, child, rel["key"], prefix, date_col, cutoff)
+            new_name = f"{rel['parent']} + {prefix} summary"
+            notes = [f"{len(cols)} columns from {rel['child']}"] + ([f"cutoff {cutoff}"] if cutoff else [])
+            tg = st.session_state.get("target")
+            add_tables([Table(new_name, enriched, "enrich", notes)])
+            if tg in enriched.columns:
+                st.session_state._next["target"] = tg
+            st.session_state.enrich_info = {
+                "name": new_name, "summary": summarise_new(enriched, cols, tg if tg in enriched else None),
+                "code": enrich_code(f"{_file(rel['parent'])}.csv", f"{_file(rel['child'])}.csv", rel["key"], prefix,
+                                    date_col, cutoff)}
+            st.rerun()
+    info = st.session_state.get("enrich_info")
+    if info and info["name"] in tables():
+        st.success(f"Added **{info['name']}** and selected it in the sidebar. New columns, strongest link to the "
+                   "target first (if a target is chosen):")
+        st.dataframe(info["summary"], hide_index=True, width="stretch", height=min(380, 38 + 35 * len(info["summary"])))
+        with st.expander("Rebuild it in Python"):
+            st.code(info["code"], language="python")
+
+
+def _file(table_name: str) -> str:
+    return re.sub(r"[^\w.-]+", "_", table_name)
 
 
 def page_overview() -> None:
@@ -871,6 +929,47 @@ def _has_tabulate() -> bool:
         return False
 
 
+def page_report() -> None:
+    header("Report", "Everything worth sharing from this dataset in one HTML file: data quality, key charts, "
+                     "the feature steps and the model results.")
+    if need_data():
+        return
+    from report import build_report
+    name, df = active()
+    tg = target()
+    eng = st.session_state.get("engineered")
+    plan = eng["plan"] if eng and eng["name"] == name and eng["target"] == tg else (c_plan(df, tg) if tg else None)
+    bench = st.session_state.get("bench") or {}
+    scores = bench.get("scores") if bench.get("key") == (name, tg) else None
+    t = st.session_state.get("trained")
+    trained = t if t and t["key"] == (name, tg) else None
+    c1, c2 = st.columns([1, 2], gap="large")
+    with c1:
+        title = st.text_input("Title", name)
+        author = st.text_input("Author", placeholder="Your name")
+        notes = st.text_area("Intro (optional)", placeholder="What the data is and what you wanted to find out.")
+        offline = st.toggle("Works offline", help="Embeds the charting library: about 4.5 MB instead of ~50 KB.")
+        st.markdown("**Included**")
+        st.markdown(f"- Data quality and correlations: yes\n- Target analysis: {'yes' if tg else 'no target chosen'}\n"
+                    f"- Feature steps: {'yes' if plan else 'no'}\n"
+                    f"- Baseline benchmark: {'yes' if scores is not None else 'run it on the Models page'}\n"
+                    f"- Tuned model and SHAP: {'yes' if trained else 'train one on the Trainer page'}")
+        if st.button("Build report", type="primary", icon=":material/article:"):
+            with st.spinner("Building…"):
+                st.session_state.report_html = build_report(
+                    title, df, tg, plan, scores, trained["res"] if trained else None,
+                    trained["explain"] if trained else None, author, notes, offline)
+    with c2:
+        html_doc = st.session_state.get("report_html")
+        if html_doc:
+            fname = re.sub(r"[^\w.-]+", "_", title) + "_report.html"
+            st.download_button("Download report.html", html_doc, fname,
+                               icon=":material/download:", type="primary")
+            st.components.v1.html(html_doc, height=900, scrolling=True)
+        else:
+            st.caption("Press Build report to preview it here.")
+
+
 def page_ai() -> None:
     header("AI analyst", "A local LLM agent plans questions, writes and runs pandas code, fixes its own errors, "
                          "writes a report and fact-checks it against the data.")
@@ -888,5 +987,6 @@ st.navigation([
     st.Page(page_features, title="Features", icon=":material/build:", url_path="features"),
     st.Page(page_models, title="Models", icon=":material/model_training:", url_path="models"),
     st.Page(page_trainer, title="Trainer", icon=":material/rocket_launch:", url_path="trainer"),
+    st.Page(page_report, title="Report", icon=":material/article:", url_path="report"),
     st.Page(page_ai, title="AI analyst", icon=":material/smart_toy:", url_path="ai"),
 ], position="top").run()

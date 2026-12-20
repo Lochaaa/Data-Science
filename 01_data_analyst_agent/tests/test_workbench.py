@@ -148,3 +148,21 @@ def test_train_explain_export_and_predict(churn, tmp_path):
                    cwd=ROOT)
     cli = pd.read_csv(tmp_path / "new_predictions.csv")
     assert list(cli["predicted_churned"]) == list(out["predicted_churned"])
+
+
+def test_enrich_summarises_child_rows_and_respects_cutoff():
+    from relations import aggregate, enrich, find_relations
+    from loaders import Table
+    cust = pd.DataFrame({"customer_id": [1, 2, 3], "segment": ["a", "b", "a"]})
+    orders = pd.DataFrame({"customer_id": [1, 1, 1, 2], "amount": [10.0, 20.0, 30.0, 5.0],
+                           "channel": ["App", "Web", "App", "Web"],
+                           "date": pd.to_datetime(["2024-01-01", "2024-02-01", "2024-03-01", "2024-01-15"])})
+    rels = find_relations([Table("cust", cust, "x"), Table("orders", orders, "x")], min_overlap=0.5)
+    assert rels[0]["parent"] == "cust" and rels[0]["child"] == "orders"
+    out, cols = enrich(cust, orders, "customer_id", "orders", "date")
+    row = out.set_index("customer_id")
+    assert row.loc[1, "orders_count"] == 3 and row.loc[3, "orders_count"] == 0
+    assert row.loc[1, "orders_amount_sum"] == 60 and row.loc[1, "orders_channel_share_app"] == pytest.approx(2 / 3)
+    assert row.loc[1, "orders_date_days_since_last"] == 0 and row.loc[2, "orders_date_days_since_last"] == 46
+    cut = aggregate(orders, "customer_id", "o", "date", cutoff="2024-01-31")
+    assert cut.loc[1, "o_count"] == 1 and cut.loc[1, "o_date_days_since_last"] == 30

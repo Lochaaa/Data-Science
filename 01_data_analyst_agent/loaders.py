@@ -104,6 +104,7 @@ def find_join_keys(tables: list[Table], min_overlap: float = 0.5) -> list[dict]:
     out = []
     for i, a in enumerate(tables):
         for b in tables[i + 1:]:
+            pair = []
             for col in sorted(set(a.df.columns) & set(b.df.columns)):
                 va, vb = set(a.df[col].dropna().astype(str)), set(b.df[col].dropna().astype(str))
                 if not va or not vb:
@@ -114,8 +115,15 @@ def find_join_keys(tables: list[Table], min_overlap: float = 0.5) -> list[dict]:
                 ua, ub = a.df[col].is_unique, b.df[col].is_unique
                 kind = "one-to-one" if ua and ub else "one-to-many" if ua or ub else "many-to-many"
                 score = overlap + (0.5 if _key_like(col) else 0) + (0.3 if (ua or ub) else 0)
-                out.append({"left": a.name, "right": b.name, "column": col, "overlap": round(overlap, 3),
-                            "relationship": kind, "score": round(score, 2)})
+                if kind == "many-to-many" and not _key_like(col):
+                    continue  # shared attributes like 'region' aren't join keys
+                pair.append({"left": a.name, "right": b.name, "column": col, "overlap": round(overlap, 3),
+                             "relationship": kind, "score": round(score, 2)})
+            shared = set(a.df.columns) & set(b.df.columns)
+            if pair and len(shared) >= 3 and len(shared) >= min(a.df.shape[1], b.df.shape[1]) - 1:
+                continue  # one table was built from the other (e.g. an enriched copy): nothing to join
+            if pair:
+                out.append(max(pair, key=lambda r: r["score"]))  # best key per pair of tables
     return sorted(out, key=lambda r: -r["score"])
 
 
