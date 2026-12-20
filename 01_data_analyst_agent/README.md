@@ -42,7 +42,16 @@ and, optionally, a target column. The pages:
 | Target | Task type, target distribution or class balance, and how much each column tells you about the target (mutual information, with direction) | No |
 | Features | An editable feature-engineering plan with the reason for every step (drop IDs, date parts, imputation with missing flags, log transforms, rare-level grouping, one-hot or frequency encoding, near-duplicate columns). Apply it and download the engineered CSV and the equivalent Python script | No |
 | Models | Suggested model families for this data, with reasons; a cross-validated benchmark (dummy, linear, random forest, gradient boosting) with feature importance; K-Means silhouette and PCA when there is no target | No |
+| Trainer | Holds out a test set, tunes gradient boosting, random forest and logistic/linear models with randomised search and cross-validation, and keeps the best. Shows test scores, a confusion matrix and ROC curve (or predicted vs actual), and SHAP explanations: overall importance, how each feature's value moves predictions, and a waterfall for any single row. Download the model bundle and a model card, or score a new file in the app | No |
 | AI analyst | The LLM agent below, live: scan leads, plan, every code cell with retries, report, self-check and the planted-anomaly score | Yes |
+
+Score new data with a downloaded model from the command line:
+
+```powershell
+python predict.py churn_model.joblib new_customers.csv   # writes new_customers_predictions.csv
+```
+
+The bundle carries the feature steps learned on the training rows (medians, kept categories, one-hot columns), so raw rows go in and unseen categories are handled. Load `.joblib` files only from sources you trust.
 
 Everything outside the AI pages is plain pandas and scikit-learn, so those numbers are computed, not
 generated. The AI analyst starts `agent.py` as a separate process and follows its `trace.jsonl`, so a run

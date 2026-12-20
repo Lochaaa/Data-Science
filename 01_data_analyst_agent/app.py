@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
@@ -647,6 +648,229 @@ def page_models() -> None:
                        "outcome, or one computed from the target. Check the leakage warnings on the Overview page.")
 
 
+def page_trainer() -> None:
+    header("Trainer", "Tune and compare models on a held-out test set, see why the best one predicts what it "
+                      "does (SHAP), then download it and score new files.")
+    if need_data():
+        return
+    name, df = active()
+    tg = target()
+    if not tg:
+        st.info("Choose a target column in the sidebar to train a model.", icon=":material/target:")
+        return
+    from trainer import FAMILIES, bundle_bytes, explain, load_bundle, predict, shap_importance, train
+    task = detect_task(df, tg)
+    eng = st.session_state.get("engineered")
+    custom = bool(eng and eng["name"] == name and eng["target"] == tg)
+    plan = eng["plan"] if custom else c_plan(df, tg)
+    dates = [c for c in df.columns if column_kind(df[c]) == "datetime"]
+
+    with st.container(border=True):
+        c1, c2, c3, c4 = st.columns([2, 1, 1, 1.2], vertical_alignment="bottom")
+        fams = c1.multiselect("Model families", FAMILIES, default=FAMILIES)
+        n_iter = c2.number_input("Settings to try per family", 4, 60, 12,
+                                 help="Randomised search: more settings can find a better model but take longer.")
+        test_size = c3.selectbox("Test set", [0.2, 0.25, 0.3], format_func=lambda x: f"{x:.0%} of rows")
+        time_col = c4.selectbox("Split", [None] + dates, format_func=lambda c: "Random (stratified)" if c is None
+                                else f"By time: {c}", help="By time: train on earlier rows, test on the latest. "
+                                "Use it when the model will predict the future.")
+        st.caption(f"Task: {TASK_LABEL[task]} · features from {'your plan on the Features page' if custom else 'the default feature plan'}"
+                   " · the feature steps are learned on the training rows only, so nothing leaks into the test score.")
+        go_btn = st.button("Train models", type="primary", icon=":material/rocket_launch:", disabled=not fams)
+    if go_btn:
+        bar = st.progress(0.0, "Starting…")
+        try:
+            res = train(df, plan, tg, families=fams, n_iter=int(n_iter), test_size=test_size, time_column=time_col,
+                        progress=lambda f, msg: bar.progress(f, msg))
+            bar.progress(1.0, "Explaining the best model with SHAP…")
+            st.session_state.trained = {"key": (name, tg), "res": res, "explain": explain(res)}
+        except ValueError as e:
+            st.error(str(e))
+        bar.empty()
+    t = st.session_state.get("trained")
+    if not t or t["key"] != (name, tg):
+        return
+    res, ex = t["res"], t["explain"]
+    main = {"regression": "R²", "binary": "ROC AUC", "multiclass": "F1 (macro)"}[task]
+    cv_col = res.leaderboard.columns[1]
+
+    k = st.columns(4)
+    kpi(k[0], "Best model", res.model_name, f"chosen by {cv_col}")
+    kpi(k[1], f"Test {main}", f"{res.test_metrics[main]:.3f}", f"CV on training rows: {res.leaderboard.iloc[0][cv_col]:.3f}")
+    kpi(k[2], "Train · test rows", f"{res.info['train_rows']:,} · {res.info['test_rows']:,}", res.split)
+    kpi(k[3], "Features · time", f"{res.info['features']} · {res.seconds:.0f}s")
+    st.write("")
+    if res.test_metrics[main] > 0.99:
+        st.warning("A near-perfect test score usually means a feature gives the answer away (target leakage). "
+                   "Check the top SHAP features below: would you know them before the outcome?")
+
+    sections = ["Performance", "Explanations (SHAP)", "One prediction", "Export and score"]
+    section = st.segmented_control("Section", sections, default=sections[0], key="tr_section",
+                                   label_visibility="collapsed") or sections[0]
+    tab1, tab2, tab3, tab4 = (section == x for x in sections)
+    if tab1:
+        c1, c2 = st.columns([1, 1], gap="large")
+        with c1:
+            st.markdown("##### Leaderboard (cross-validation on training rows)")
+            lb = res.leaderboard.copy()
+            lb["best settings"] = lb["best settings"].astype(str)
+            st.dataframe(lb, hide_index=True, width="stretch")
+            st.markdown("##### Test-set scores")
+            st.dataframe(pd.DataFrame([{k: round(v, 4) for k, v in res.test_metrics.items()}]), hide_index=True,
+                         width="stretch")
+        with c2:
+            y, pred = res.y_test, res.pred_test
+            if task == "regression":
+                lo, hi = float(min(y.min(), pred.min())), float(max(y.max(), pred.max()))
+                fig = px.scatter(x=y, y=pred, opacity=0.5, labels={"x": f"actual {tg}", "y": f"predicted {tg}"},
+                                 color_discrete_sequence=[SERIES[0]], title="Predicted vs actual (test rows)")
+                fig.add_trace(go.Scatter(x=[lo, hi], y=[lo, hi], mode="lines", name="perfect",
+                                         line=dict(color="#9e9e9e", width=1.5, dash="dash")))
+                chart(fig, 400)
+                fig = px.histogram(x=pred - y, nbins=60, color_discrete_sequence=[SERIES[0]],
+                                   labels={"x": "prediction error (predicted − actual)"}, title="Errors")
+                chart(fig, 260)
+            else:
+                from sklearn.metrics import confusion_matrix, roc_curve
+                labels = res.classes[:12]
+                cm = confusion_matrix(y, pred, labels=labels)
+                fig = go.Figure(go.Heatmap(z=cm, x=labels, y=labels, colorscale=[[0, "#eef5fe"], [1, "#1757ac"]],
+                                           xgap=2, ygap=2, text=cm, texttemplate="%{text}",
+                                           hovertemplate="actual %{y} → predicted %{x}: %{z}<extra></extra>"))
+                fig.update_layout(title="Confusion matrix (test rows)", xaxis_title="predicted",
+                                  yaxis_title="actual", yaxis_autorange="reversed")
+                chart(fig, 360)
+                if task == "binary" and res.proba_test is not None:
+                    fpr, tpr, _ = roc_curve((y == res.classes[1]).astype(int), res.proba_test[:, 1])
+                    fig = go.Figure([go.Scatter(x=fpr, y=tpr, mode="lines", name=res.model_name,
+                                                line=dict(color=SERIES[0], width=2)),
+                                     go.Scatter(x=[0, 1], y=[0, 1], mode="lines", name="chance",
+                                                line=dict(color="#9e9e9e", width=1.5, dash="dash"))])
+                    fig.update_layout(title=f"ROC curve, '{res.classes[1]}' as positive (AUC "
+                                            f"{res.test_metrics['ROC AUC']:.3f})",
+                                      xaxis_title="false positive rate", yaxis_title="true positive rate")
+                    chart(fig, 320)
+
+    if tab2:
+        imp = shap_importance(ex).head(15)
+        if ex["method"] != "SHAP":
+            st.info("Install the `shap` package for full explanations; showing permutation importance instead.")
+            fig = px.bar(x=imp.values[::-1], y=imp.index[::-1], orientation="h", color_discrete_sequence=[SERIES[0]],
+                         labels={"x": "drop in score when shuffled", "y": ""}, title="Permutation importance")
+            chart(fig, 30 * len(imp) + 120)
+        else:
+            st.caption(f"SHAP splits each prediction into one contribution per feature, in units of {ex['unit']}, "
+                       f"measured on {len(ex['X'])} test rows. Positive pushes the prediction up.")
+            c1, c2 = st.columns([1, 1.3], gap="large")
+            with c1:
+                fig = px.bar(x=imp.values[::-1], y=imp.index[::-1], orientation="h",
+                             color_discrete_sequence=[SERIES[0]], labels={"x": "mean |SHAP value|", "y": ""},
+                             title="Which features matter most")
+                chart(fig, 30 * len(imp) + 120)
+            with c2:
+                top = list(imp.index[:10])
+                X, V = ex["X"], ex["values"]
+                rows = []
+                for f in top:
+                    x = X[f]
+                    rank = x.rank(pct=True) if x.nunique() > 1 else pd.Series(0.5, index=x.index)
+                    rows.append(pd.DataFrame({"feature": f, "shap": V[f], "value": x, "relative value": rank}))
+                bee = pd.concat(rows)
+                fig = px.scatter(bee, x="shap", y="feature", color="relative value", hover_data={"value": ":.4g"},
+                                 color_continuous_scale=[[0, "#cce3fd"], [0.5, "#338ced"], [1, "#0e3d7e"]],
+                                 category_orders={"feature": top}, title="How each feature's value moves the prediction")
+                fig.update_traces(marker=dict(size=6, opacity=0.6))
+                fig.update_layout(coloraxis_colorbar=dict(title="feature value<br>(low → high)", tickvals=[]))
+                fig.update_xaxes(title=f"SHAP value ({ex['unit']})", zeroline=True, zerolinecolor="#9e9e9e")
+                chart(fig, 30 * len(top) + 160)
+            f = st.selectbox("Dependence: pick a feature", list(imp.index), key="dep_f")
+            fig = px.scatter(x=ex["X"][f], y=ex["values"][f], opacity=0.6, color_discrete_sequence=[SERIES[0]],
+                             labels={"x": f, "y": f"SHAP value of {f}"}, title=f"Effect of {f} on the prediction")
+            fig.add_hline(y=0, line=dict(color="#9e9e9e", width=1))
+            chart(fig, 360)
+
+    if tab3:
+        if ex["method"] != "SHAP":
+            st.caption("Needs the shap package.")
+        else:
+            X, V = ex["X"], ex["values"]
+            idx = st.selectbox("Test row", list(X.index), format_func=lambda i: f"row {i}", key="one_row")
+            pos = list(res.X_test.index).index(idx)
+            actual = res.y_test.iloc[pos]
+            predicted = res.pred_test[pos]
+            k = st.columns(3)
+            kpi(k[0], "Predicted", f"{predicted:,.4g}" if task == "regression" else predicted)
+            kpi(k[1], "Actual", f"{actual:,.4g}" if task == "regression" else actual)
+            kpi(k[2], "Starting point", f"{ex['base']:,.4g}", f"average model output ({ex['unit']})")
+            st.write("")
+            contrib = V.loc[idx].sort_values(key=abs, ascending=False)
+            top = contrib.head(10)
+            rest = contrib.iloc[10:].sum()
+            labels = [f"{f} = {X.loc[idx, f]:,.4g}" for f in top.index] + (["all other features"] if len(contrib) > 10 else [])
+            vals = list(top.values) + ([rest] if len(contrib) > 10 else [])
+            fig = go.Figure(go.Waterfall(orientation="h", y=labels[::-1], x=vals[::-1], base=ex["base"],
+                                         increasing=dict(marker_color=SERIES[0]),
+                                         decreasing=dict(marker_color=SERIES[7]),
+                                         connector=dict(line=dict(color="#9e9e9e", width=1)),
+                                         hovertemplate="%{y}: %{x:+.4g}<extra></extra>"))
+            fig.update_layout(title=f"Why this row got its prediction ({ex['unit']})",
+                              xaxis_title=f"model output ({ex['unit']})")
+            chart(fig, 32 * len(labels) + 140)
+            st.caption("Blue pushes the prediction up, red pushes it down. Bars start from the average model output.")
+
+    if tab4:
+        safe = re.sub(r"[^\w.-]+", "_", f"{name}_{tg}")
+        data = bundle_bytes(res)
+        c1, c2 = st.columns(2, gap="large")
+        with c1:
+            st.markdown("##### Download the model")
+            st.download_button("Model bundle (.joblib)", data, f"{safe}_model.joblib", icon=":material/download:",
+                               width="stretch")
+            card = model_card(res, name)
+            st.download_button("Model card (.md)", card, f"{safe}_model_card.md", icon=":material/description:",
+                               width="stretch")
+            st.caption("The bundle holds the fitted feature steps and the model, so raw rows go in. "
+                       "Load it only from a source you trust (joblib files can run code).")
+            st.code(f"python predict.py {safe}_model.joblib new_data.csv", language="powershell")
+        with c2:
+            st.markdown("##### Score a new file")
+            up = st.file_uploader("File with the same columns (the target column isn't needed)",
+                                  type=["csv", "tsv", "txt", "xlsx", "xls", "parquet"], key="score_up")
+            if up is not None:
+                try:
+                    new = read_upload(up.name, up.getvalue())[0].df
+                    missing = [c for c in df.columns if c != tg and c not in new.columns]
+                    if missing:
+                        st.warning(f"Missing columns, filled as empty: {', '.join(missing[:10])}")
+                    scored = predict(load_bundle(data), new)
+                    st.dataframe(scored.head(200), width="stretch", height=300)
+                    st.download_button("Download predictions", to_csv_bytes(scored),
+                                       f"{Path(up.name).stem}_predictions.csv", icon=":material/download:")
+                except Exception as e:
+                    st.error(f"Couldn't score this file: {e}")
+
+
+def model_card(res, dataset: str) -> str:
+    m = "\n".join(f"| {k} | {v:.4f} |" for k, v in res.test_metrics.items())
+    lb = res.leaderboard.drop(columns=["best settings"]).to_markdown(index=False) if _has_tabulate() else \
+        res.leaderboard.drop(columns=["best settings"]).to_string(index=False)
+    return (f"# Model card: predicting `{res.target}`\n\n"
+            f"- Dataset: {dataset}\n- Task: {TASK_LABEL[res.task]}\n- Model: {res.model_name}\n"
+            f"- Best settings: `{res.best_params}`\n- Split: {res.split}; {res.info['train_rows']:,} training rows, "
+            f"{res.info['test_rows']:,} test rows\n- Features: {res.info['features']}\n\n"
+            f"## Test-set scores\n\n| Metric | Value |\n|---|---|\n{m}\n\n## Leaderboard (CV on training rows)\n\n"
+            f"{lb}\n\n## Caveats\n\n- Scores come from one held-out split; expect some variation on new data.\n"
+            f"- A near-perfect score usually means target leakage; check the top features.\n")
+
+
+def _has_tabulate() -> bool:
+    try:
+        import tabulate  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def page_ai() -> None:
     header("AI analyst", "A local LLM agent plans questions, writes and runs pandas code, fixes its own errors, "
                          "writes a report and fact-checks it against the data.")
@@ -663,5 +887,6 @@ st.navigation([
     st.Page(page_target, title="Target", icon=":material/target:", url_path="target"),
     st.Page(page_features, title="Features", icon=":material/build:", url_path="features"),
     st.Page(page_models, title="Models", icon=":material/model_training:", url_path="models"),
+    st.Page(page_trainer, title="Trainer", icon=":material/rocket_launch:", url_path="trainer"),
     st.Page(page_ai, title="AI analyst", icon=":material/smart_toy:", url_path="ai"),
 ], position="top").run()

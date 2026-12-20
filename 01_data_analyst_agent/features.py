@@ -99,59 +99,104 @@ def _to_number(s: pd.Series) -> pd.Series:
     return pd.to_numeric(s.astype(str).str.replace(r"[,\s₹$€£%]", "", regex=True), errors="coerce")
 
 
+class FeatureTransformer:
+    """Applies a plan. `fit_transform` learns the statistics it needs (medians, frequent levels,
+    one-hot columns) from the training data; `transform` reuses them, so new data is encoded
+    exactly like the data the model was trained on."""
+
+    def __init__(self, plan: list[dict], target: str | None = None):
+        self.plan = [dict(s) for s in plan]
+        self.target = target
+        self.state: dict = {}
+        self.columns_: list[str] | None = None
+
+    def fit_transform(self, df: pd.DataFrame) -> pd.DataFrame:
+        self.state = {}
+        out = self._run(df, fit=True)
+        self.columns_ = [c for c in out.columns if c != self.target]
+        return out
+
+    def transform(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Features for new rows, in the training column order (the target is not needed)."""
+        if self.columns_ is None:
+            raise RuntimeError("Call fit_transform first.")
+        out = self._run(df, fit=False)
+        return out.reindex(columns=self.columns_, fill_value=0)
+
+    def _stat(self, key, fit: bool, compute):
+        if fit:
+            self.state[key] = compute()
+        return self.state.get(key)
+
+    def _run(self, df: pd.DataFrame, fit: bool) -> pd.DataFrame:
+        out = df.copy()
+        tg = self.target
+        for i, st in enumerate(self.plan):
+            if not st.get("enabled", True):
+                continue
+            op, cols, p = st["op"], [c for c in st["columns"] if c in out.columns and c != tg], st["params"]
+            if op == "drop_duplicates":
+                if fit:  # never drop rows that someone wants predictions for
+                    out = out.drop_duplicates().reset_index(drop=True)
+            elif op == "drop_columns":
+                out = out.drop(columns=cols)
+            elif op == "to_numeric":
+                for c in cols:
+                    out[c] = _to_number(out[c])
+            elif op == "date_parts":
+                for c in cols:
+                    d = pd.to_datetime(out[c], errors="coerce")
+                    out[f"{c}_year"] = d.dt.year
+                    out[f"{c}_month"] = d.dt.month
+                    out[f"{c}_dayofweek"] = d.dt.dayofweek
+                    out[f"{c}_is_weekend"] = (d.dt.dayofweek >= 5).astype("Int64")
+                    if c in p.get("with_hour", []):
+                        out[f"{c}_hour"] = d.dt.hour
+                    out = out.drop(columns=c)
+            elif op == "impute_numeric":
+                for c in cols:
+                    x = pd.to_numeric(out[c], errors="coerce").astype(float)
+                    if c in p.get("flag", []):
+                        out[f"{c}_was_missing"] = x.isna().astype(int)
+                    med = self._stat((i, c), fit, lambda: float(x.median()))
+                    out[c] = x.fillna(med)
+            elif op == "impute_categorical":
+                for c in cols:
+                    out[c] = out[c].astype("object").where(out[c].notna(), "Missing")
+            elif op == "log1p":
+                for c in cols:
+                    out[f"{c}_log"] = np.log1p(pd.to_numeric(out[c], errors="coerce").astype(float).clip(lower=0))
+                    out = out.drop(columns=c)
+            elif op == "group_rare":
+                for c in cols:
+                    def keep_levels(c=c):
+                        share = out[c].value_counts(normalize=True)
+                        return set(share[share >= p.get("share", RARE_SHARE)].index)
+                    keep = self._stat((i, c), fit, keep_levels)
+                    out[c] = out[c].astype("object").where(out[c].isin(keep) | out[c].isna(), "Other")
+            elif op == "one_hot":
+                out = pd.get_dummies(out, columns=cols, prefix=cols, dtype=int)
+            elif op == "frequency_encode":
+                for c in cols:
+                    freq = self._stat((i, c), fit, lambda c=c: out[c].value_counts(normalize=True).to_dict())
+                    out[f"{c}_freq"] = out[c].map(freq).astype(float).fillna(0.0)
+                    out = out.drop(columns=c)
+        # date parts of missing dates come out as NA: fill so every feature is numeric and complete
+        for c in out.columns:
+            if c != tg and pd.api.types.is_numeric_dtype(out[c]):
+                med = self._stat(("final", c), fit, lambda c=c: float(out[c].median()) if out[c].notna().any() else 0.0)
+                if out[c].isna().any():
+                    out[c] = out[c].astype(float).fillna(med if med is not None else 0.0)
+        if fit:
+            # a derived column can be constant (e.g. year, when all data is from one year): it carries nothing
+            const = [c for c in out.columns if c != tg and out[c].nunique(dropna=False) <= 1]
+            out = out.drop(columns=const)
+        return out
+
+
 def apply_plan(df: pd.DataFrame, plan: list[dict], target: str | None = None) -> pd.DataFrame:
-    out = df.copy()
-    for st in plan:
-        if not st.get("enabled", True):
-            continue
-        op, cols, p = st["op"], [c for c in st["columns"] if c in out.columns and c != target], st["params"]
-        if op == "drop_duplicates":
-            out = out.drop_duplicates().reset_index(drop=True)
-        elif op == "drop_columns":
-            out = out.drop(columns=cols)
-        elif op == "to_numeric":
-            for c in cols:
-                out[c] = _to_number(out[c])
-        elif op == "date_parts":
-            for c in cols:
-                d = out[c]
-                out[f"{c}_year"] = d.dt.year
-                out[f"{c}_month"] = d.dt.month
-                out[f"{c}_dayofweek"] = d.dt.dayofweek
-                out[f"{c}_is_weekend"] = (d.dt.dayofweek >= 5).astype("Int64")
-                if c in p.get("with_hour", []):
-                    out[f"{c}_hour"] = d.dt.hour
-                out = out.drop(columns=c)
-        elif op == "impute_numeric":
-            for c in cols:
-                if c in p.get("flag", []):
-                    out[f"{c}_was_missing"] = out[c].isna().astype(int)
-                out[c] = out[c].astype(float).fillna(out[c].median())
-        elif op == "impute_categorical":
-            for c in cols:
-                out[c] = out[c].astype("object").where(out[c].notna(), "Missing")
-        elif op == "log1p":
-            for c in cols:
-                out[f"{c}_log"] = np.log1p(out[c].astype(float).clip(lower=0))
-                out = out.drop(columns=c)
-        elif op == "group_rare":
-            for c in cols:
-                share = out[c].value_counts(normalize=True)
-                rare = share[share < p.get("share", RARE_SHARE)].index
-                out[c] = out[c].astype("object").where(~out[c].isin(rare), "Other")
-        elif op == "one_hot":
-            out = pd.get_dummies(out, columns=cols, prefix=cols, dtype=int)
-        elif op == "frequency_encode":
-            for c in cols:
-                out[f"{c}_freq"] = out[c].map(out[c].value_counts(normalize=True)).astype(float)
-                out = out.drop(columns=c)
-    # date parts of missing dates come out as NA: fill so every feature is numeric and complete
-    for c in out.columns:
-        if c != target and out[c].isna().any() and pd.api.types.is_numeric_dtype(out[c]):
-            out[c] = out[c].astype(float).fillna(out[c].median())
-    # a derived column can be constant (e.g. year, when all data is from one year): it carries nothing
-    const = [c for c in out.columns if c != target and out[c].nunique(dropna=False) <= 1]
-    return out.drop(columns=const)
+    """Learn and apply the plan on one table (see FeatureTransformer to reuse it on new data)."""
+    return FeatureTransformer(plan, target).fit_transform(df)
 
 
 # --------------------------------------------------------------------------- #

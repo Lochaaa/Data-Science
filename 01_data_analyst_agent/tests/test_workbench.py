@@ -115,3 +115,36 @@ def test_benchmark_beats_dummy_and_cluster_scan(churn):
     assert imp.iloc[0]["feature"] == "tenure"
     sil, var = cluster_scan(data.drop(columns="churned"), k_range=range(2, 4))
     assert len(sil) == 2 and var["cumulative"].iloc[-1] == pytest.approx(1, abs=1e-3)
+
+
+def test_feature_transformer_reuses_training_statistics(churn):
+    from features import FeatureTransformer
+    ft = FeatureTransformer(plan_features(churn, "churned"), "churned")
+    train = ft.fit_transform(churn)
+    new = churn.drop(columns="churned").head(3).copy()
+    new["segment"] = ["Retail", "Unknown level", None]
+    new["spend"] = [np.nan, 10.0, 20.0]
+    X = ft.transform(new)
+    assert list(X.columns) == [c for c in train.columns if c != "churned"]
+    assert X.isna().sum().sum() == 0
+    assert X.loc[X.index[1], ["segment_Retail", "segment_SMB", "segment_Enterprise"]].sum() == 0  # unseen level
+
+
+def test_train_explain_export_and_predict(churn, tmp_path):
+    pytest.importorskip("joblib")
+    from trainer import explain, load_bundle, predict, save_bundle, shap_importance, train
+    res = train(churn, plan_features(churn, "churned"), "churned", n_iter=4, folds=3)
+    assert res.test_metrics["ROC AUC"] > 0.9  # churn is fully driven by tenure in this fixture
+    ex = explain(res, n_rows=50)
+    assert shap_importance(ex).index[0] == "tenure"
+    path = tmp_path / "m.joblib"
+    save_bundle(res, str(path))
+    new = churn.drop(columns="churned").head(10)
+    out = predict(load_bundle(str(path)), new)
+    assert out.columns[0] == "predicted_churned" and len(out) == 10
+    # the command-line scorer gives the same predictions
+    new.to_csv(tmp_path / "new.csv", index=False)
+    subprocess.run([sys.executable, str(ROOT / "predict.py"), str(path), str(tmp_path / "new.csv")], check=True,
+                   cwd=ROOT)
+    cli = pd.read_csv(tmp_path / "new_predictions.csv")
+    assert list(cli["predicted_churned"]) == list(out["predicted_churned"])
