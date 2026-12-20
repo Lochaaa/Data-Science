@@ -32,6 +32,18 @@ def detect_task(df: pd.DataFrame, target: str | None) -> str:
     return "multiclass"
 
 
+def check_classes(y: pd.Series, target: str, min_count: int) -> None:
+    """Stop with a readable message when the target can't be learned as classes:
+    for example a name or ID column where almost every value appears once."""
+    counts = y.value_counts()
+    usable = counts[counts >= min_count]
+    if len(usable) < 2:
+        raise ValueError(
+            f"'{target}' can't be used as a target here: it has {len(counts):,} different values and "
+            f"{'none' if usable.empty else 'only one'} of them appears at least {min_count} times. "
+            "Pick a column with a few repeated classes, or a numeric column to predict.")
+
+
 TASK_SHORT = {"regression": "Regression", "binary": "Binary", "multiclass": "Multi-class",
               "unsupervised": "Unsupervised"}
 TASK_LABEL = {"regression": "Regression (predict a number)", "binary": "Binary classification (yes / no)",
@@ -131,6 +143,7 @@ def benchmark(df: pd.DataFrame, target: str, folds: int = 5, max_rows: int = 200
         cv = TimeSeriesSplit(folds) if time_ordered else KFold(folds, shuffle=True, random_state=0)
     else:
         y = y.astype(str)
+        check_classes(y, target, folds)
         if y.value_counts().min() < folds:
             keep = y.value_counts()[lambda s: s >= folds].index
             X, y = X[y.isin(keep)], y[y.isin(keep)]
