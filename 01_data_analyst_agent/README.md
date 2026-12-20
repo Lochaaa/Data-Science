@@ -47,6 +47,15 @@ and, optionally, a target column. The pages:
 | Report | One HTML file with the data-quality table, correlations, target analysis, feature steps, benchmark, tuned-model scores and SHAP importance. Small by default (charts load from the Plotly CDN) or fully offline | No |
 | AI analyst | The LLM agent below, live: scan leads, plan, every code cell with retries, report, self-check and the planted-anomaly score | Yes |
 
+Real checks on a Windows PC with an RX 9070 XT, Python 3.14 and `qwen2.5:14b`, on 20 Dec 2026:
+
+| Check | Result |
+|---|---|
+| Tests | 22 passed |
+| Agent on `sales.csv` | 4/4 planted anomalies found in 162 s; 2 of 9 questions failed (several statements on one line, repeated on retry) |
+| Agent self-check | 0 of 5 claims refuted, but one "verified" claim had the wrong baseline (Pune App share reported as 25% → 0.00013; it is about 4.4% → 0.3%), so the checker is still too lenient |
+| Trainer on nycflights13 `weather.csv`, target `temp` | Gradient boosting, test R² 0.9998, MAE 0.16 °F in 28 s. SHAP shows dew point and humidity carry almost all of it: temperature follows from them by formula, and a random split puts neighbouring hours in train and test. Drop those two columns and split by time for an honest forecast |
+
 Score new data with a downloaded model from the command line:
 
 ```powershell
