@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from features import FeatureTransformer
-from modeling import detect_task
+from modeling import check_classes, detect_task
 
 FAMILIES = ["Gradient boosting", "Random forest", "Logistic / linear"]
 
@@ -114,6 +114,7 @@ def train(df: pd.DataFrame, plan: list[dict], target: str, families: list[str] |
         d = d.sort_values(time_column).reset_index(drop=True)
     y_all = d[target].astype(float) if task == "regression" else d[target].astype(str)
     if task != "regression":  # classes too small to split cannot be learned
+        check_classes(y_all, target, max(folds, 2) + 1)
         counts = y_all.value_counts()
         keep = counts[counts >= max(folds, 2) + 1].index
         d, y_all = d[y_all.isin(keep)], y_all[y_all.isin(keep)]

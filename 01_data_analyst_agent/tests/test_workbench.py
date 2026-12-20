@@ -166,3 +166,15 @@ def test_enrich_summarises_child_rows_and_respects_cutoff():
     assert row.loc[1, "orders_date_days_since_last"] == 0 and row.loc[2, "orders_date_days_since_last"] == 46
     cut = aggregate(orders, "customer_id", "o", "date", cutoff="2024-01-31")
     assert cut.loc[1, "o_count"] == 1 and cut.loc[1, "o_date_days_since_last"] == 30
+
+
+def test_id_like_target_gives_a_clear_message():
+    import pytest
+    from modeling import benchmark
+    from trainer import train
+    df = pd.DataFrame({"x": range(60), "z": [i % 3 for i in range(60)],
+                       "name": [f"id{i}" for i in range(60)]})
+    with pytest.raises(ValueError, match="can't be used as a target"):
+        benchmark(df, "name", folds=5)
+    with pytest.raises(ValueError, match="can't be used as a target"):
+        train(df, [], "name", folds=3)
