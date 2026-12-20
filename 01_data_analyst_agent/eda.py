@@ -171,7 +171,7 @@ def leakage_suspects(df: pd.DataFrame, target: str) -> list[tuple[str, str]]:
         if pd.api.types.is_numeric_dtype(s) and y_num.notna().mean() > 0.9:
             sub = pd.concat([s, y_num], axis=1).dropna()
             if len(sub) > 30 and sub.iloc[:, 0].nunique() > 1 and sub.iloc[:, 1].nunique() > 1:
-                r = sub.iloc[:, 0].corr(sub.iloc[:, 1], method="spearman")
+                r = sub.iloc[:, 0].rank().corr(sub.iloc[:, 1].rank())  # Spearman, without needing scipy
                 if abs(r) > 0.98:
                     out.append((c, f"rank correlation {r:.3f}"))
                     continue
@@ -247,7 +247,7 @@ def target_summary(df: pd.DataFrame, target: str, max_rows: int = 20000) -> pd.D
     if task == "regression" or y.nunique() == 2:
         yn = y.astype(float) if task == "regression" else (y == sorted(y.unique(), key=str)[-1]).astype(float)
         out["direction"] = [
-            round(float(pd.Series(Xm[:, i]).corr(yn.reset_index(drop=True), method="spearman")), 3)
+            round(float(pd.Series(Xm[:, i]).rank().corr(yn.reset_index(drop=True).rank())), 3)
             if not discrete[i] else None for i in range(len(feats))]
     return out.sort_values("mutual_info", ascending=False).reset_index(drop=True)
 

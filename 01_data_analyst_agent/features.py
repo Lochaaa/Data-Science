@@ -61,7 +61,7 @@ def plan_features(df: pd.DataFrame, target: str | None = None) -> list[dict]:
     skewed = []
     for c in numeric:
         x = pd.to_numeric(df[c], errors="coerce").dropna()
-        if c not in as_text and len(x) > 10 and x.min() >= 0 and x.nunique() > 10 and abs(x.skew()) > 1:
+        if c not in as_text and len(x) > 10 and x.min() >= 0 and x.nunique() > 10 and x.skew() > 1:
             skewed.append(c)
     step("log1p", skewed, "Right-skewed and non-negative: log(1 + x) evens out the long tail (helps linear models)")
 
