@@ -122,6 +122,41 @@ def split_statements(line: str) -> str:
     return "\n".join(indent + part for part in out if part)
 
 
+HELPERS = ("robust_z", "spearman")
+HELPER_IMPORT = "from helpers import robust_z, spearman"
+
+
+def drop_helper_overrides(code: str) -> str:
+    """The model likes to write its own robust_z, and its versions were wrong in two real runs.
+    Remove top-level defs, assignments and imports that rebind a helper name; the real
+    helpers are imported again before every cell anyway."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    lines = code.split("\n")
+    drop = set()
+    for node in tree.body:
+        names = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if isinstance(node, ast.ImportFrom) and node.module == "helpers":
+                names = ["helpers"]
+            else:
+                names = [(a.asname or a.name).split(".")[0] for a in node.names]
+                if any(n in HELPERS for n in names) and len(names) > 1:
+                    continue  # mixed import: leave it, the reload below wins
+        elif isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        if names and all(n in HELPERS or n == "helpers" for n in names):
+            start = min([d.lineno for d in getattr(node, "decorator_list", [])] + [node.lineno])
+            drop.update(range(start - 1, node.end_lineno))
+    if not drop:
+        return code
+    return "\n".join(line for i, line in enumerate(lines) if i not in drop)
+
+
 def diagnose(output: str) -> str:
     """Turn common errors into a specific instruction for the retry."""
     m = re.search(r"No module named '([\w.]+)'", output)
@@ -194,6 +229,38 @@ def compare(stated, actual: str) -> str:
     if not s_txt or not a_txt or a_txt in {"nan", "none"}:
         return "uncheckable"
     return "verified" if (s_txt in a_txt or a_txt in s_txt) else "refuted"
+
+
+_DOWN = re.compile(r"\b(drop|dropp|fell|fall|declin|decreas|down|lower|reduc|shrank|lost)", re.I)
+
+
+def signed_change(c: dict, stated):
+    """'fell 92.9%' is a change of -92.9: give a positive stated drop its sign."""
+    if str(c.get("kind", "")).lower() != "change":
+        return stated
+    num = _to_number(stated)
+    if num is not None and num > 0 and _DOWN.search(str(c.get("claim", ""))):
+        return -num
+    return stated
+
+
+def claim_expression(c: dict, n_rows: int) -> str | None:
+    """The expression that recomputes a claim's true value. Shares of a subset and changes
+    between two numbers are built here from their parts, so the denominator can't be wrong
+    (in real runs the model divided by all rows, or by the wrong period)."""
+    kind = str(c.get("kind", "")).lower()
+    if kind == "share" and c.get("rows") and c.get("part"):
+        rows, part = f"({c['rows']})", f"({c['part']})"
+        # a subset that is the whole table means the filter did nothing: the check would just
+        # repeat the report's mistake, so it is refused rather than scored
+        return (f"(lambda r, p: None if (r.sum() == 0 or r.sum() >= {n_rows}) "
+                f"else round(float((r & p).sum()) / float(r.sum()) * 100, 2))"
+                f"({rows}.fillna(False).astype(bool), {part}.fillna(False).astype(bool))")
+    if kind == "change" and c.get("before") is not None and c.get("after") is not None:
+        return (f"(lambda b, a: None if not b else round((a - b) / b * 100, 2))"
+                f"(float({c['before']}), float({c['after']}))")
+    expr = str(c.get("expression", "")).strip()
+    return expr or None
 
 
 class DataAnalystAgent:
@@ -283,7 +350,8 @@ Rules:
 - ONLY pandas, numpy and matplotlib are installed. No scipy, sklearn, statsmodels or seaborn.
 - Ready-made helpers: robust_z(series) returns robust z-scores, so "more than 8 robust SDs from the median"
   is robust_z(df[col]).abs() > 8 (never compare raw values with robust_z);
-  spearman(a, b) gives a rank correlation that ignores missing values. Don't import other helpers.
+  spearman(a, b) gives a rank correlation that ignores missing values. Don't import other helpers,
+  and don't define your own robust_z or spearman: use the ones provided.
 - Columns may contain missing values (NaN): drop them before correlations or numpy functions.
 - "What share of X belongs to Y" means count(X and Y) / count(X), not divided by all rows.
 - Date columns are ALREADY datetime64: use df['date'].dt.to_period('M'), .dt.month, etc. Don't re-parse.
@@ -298,11 +366,11 @@ Rules:
 
 Reply as JSON: {{"thought": "one line plan", "code": "python code"}}"""
             out = self.llm.json(prompt, system=SYSTEM, temperature=0.2 if attempt == 1 else 0.6)
-            code = clean_code(out.get("code", ""))
+            code = drop_helper_overrides(clean_code(out.get("code", "")))
             if attempt > 1 and _normalise(code) == _normalise(prev_code):
                 res = {"ok": False, "output": "RepeatedCode: identical to the attempt that already failed. Not run."}
             else:
-                res = self.kernel.run(code)
+                res = self.kernel.run(HELPER_IMPORT + "\n" + code)
             prev_code = code
             if res["ok"] and _only_nan(res["output"]):
                 res = {"ok": False, "output": "NaNResult: every number printed was nan.\n" + res["output"]}
@@ -392,13 +460,27 @@ For each claim give:
   with robust_z. For "X% of those rows are in Y", divide within those rows, not by all of df.
   Example: claim "Mumbai has the highest total revenue" -> stated "Mumbai",
   expression df.groupby('city')['revenue'].sum().idxmax()
+Two kinds of claim are checked in a fixed way instead of with "expression":
+- A share of a SUBSET ("X% of extreme orders are Electronics"): give "kind": "share",
+  "rows": a boolean mask on df for the subset, "part": a boolean mask for the part.
+  The share is computed as count(rows & part) / count(rows) * 100.
+  Example: "rows": "robust_z(df['revenue']).abs() > 8", "part": "df['category'] == 'Electronics'"
+- A change between two periods or groups ("fell 92% from May to June"): give "kind": "change",
+  "before" and "after": two expressions that each return one number. The change is (after - before) / before * 100.
 
-Reply as JSON: {{"claims": [{{"claim": "...", "stated": ..., "expression": "..."}}]}}"""
+Reply as JSON: {{"claims": [{{"claim": "...", "stated": ..., "expression": "..."}},
+  {{"claim": "...", "stated": ..., "kind": "share", "rows": "...", "part": "..."}}]}}"""
         claims = self.llm.json(prompt, system=SYSTEM).get("claims", [])[:max_claims]
         results = []
         for c in claims:
-            expr = str(c.get("expression", "")).strip()
             stated = c.get("stated")
+            expr = claim_expression(c, len(self.df))
+            if expr is None:
+                results.append({"claim": c.get("claim", ""), "stated": stated, "actual": None,
+                                "check": str(c.get("rows") or c.get("expression") or ""), "verdict": "uncheckable"})
+                self.tracer.log("fact_check", claim=c.get("claim", ""), stated=stated, actual=None,
+                                verdict="uncheckable")
+                continue
             res = self._eval_claim(expr)
             if not (res["ok"] and "__VALUE__" in res["output"]):
                 expr = self._repair_expression(c, expr, res["output"]) or expr
@@ -406,14 +488,14 @@ Reply as JSON: {{"claims": [{{"claim": "...", "stated": ..., "expression": "..."
             actual, verdict = None, "uncheckable"
             if res["ok"] and "__VALUE__" in res["output"]:
                 actual = res["output"].split("__VALUE__", 1)[1].strip()
-                verdict = compare(stated, actual)
+                verdict = compare(signed_change(c, stated), actual)
             results.append({"claim": c.get("claim", ""), "stated": stated, "actual": actual,
                             "check": expr, "verdict": verdict})
             self.tracer.log("fact_check", claim=c.get("claim", ""), stated=stated, actual=actual, verdict=verdict)
         return results
 
     def _eval_claim(self, expr: str) -> dict:
-        return self.kernel.run(f"__v = ({expr})\nprint('__VALUE__', repr(__v.item() if hasattr(__v, 'item') else __v))")
+        return self.kernel.run(f"{HELPER_IMPORT}\n__v = ({expr})\nprint('__VALUE__', repr(__v.item() if hasattr(__v, 'item') else __v))")
 
     def _repair_expression(self, claim: dict, expr: str, error: str) -> str | None:
         """One retry for a check expression that crashed: a broken check makes a claim uncheckable."""
