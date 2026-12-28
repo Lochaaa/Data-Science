@@ -28,7 +28,7 @@ listed in the briefing.
 
 In the browser: type a company name in the search box at the top (about 3,600 NSE stocks, or enter another Yahoo ticker)
 and press **Check this stock**. Watch the agents argue live, then read the verdict, the headlines, the price chart and
-the fact check. Earlier briefings can be reopened from the coloured tiles. Start the Ollama app first.
+the fact check. Earlier briefings can be reopened from the tiles under the search box. Start the Ollama app first.
 
 ```powershell
 pip install -r requirements.txt

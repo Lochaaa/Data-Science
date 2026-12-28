@@ -33,7 +33,7 @@ def cited(text, describe) -> str:
 
 
 def price_line(closes: dict) -> str:
-    """A year of closing prices as one line, ending in the dot."""
+    """A year of closing prices as one line, shaded underneath, ending in a dot."""
     values = list(closes.values())
     if len(values) < 2:
         return ""
@@ -42,7 +42,8 @@ def price_line(closes: dict) -> str:
     points = [(i / (len(values) - 1) * 100, 100 - (v - low) / span * 100) for i, v in enumerate(values)]
     path = " ".join(f"{x:.2f},{y:.2f}" for x, y in points)
     # st.html removes <svg>, so the line is a mask over the text colour
-    svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'><polyline fill='none' stroke='#000' "
+    svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'>"
+           f"<polygon fill='#000' fill-opacity='.1' points='0,100 {path} 100,100'/><polyline fill='none' stroke='#000' "
            f"stroke-width='3' stroke-linejoin='round' vector-effect='non-scaling-stroke' points='{path}'/></svg>")
     mask = "url(data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode() + ")"
     return (f'<div class="line"><div class="plot"><b style="-webkit-mask-image:{mask};mask-image:{mask}"></b><i style="top:{points[-1][1]:.2f}%"></i></div>'

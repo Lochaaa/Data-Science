@@ -180,10 +180,6 @@ def plain(text) -> str:
     return re.sub(r"([\\`*_\[\]$~<>#|])", r"\\\1", str(text))
 
 
-def bullets(items) -> None:
-    st.markdown("\n".join(f"- {plain(t)}" for t in as_texts(items)))
-
-
 def stance(value) -> tuple[str, str]:
     """(word to show, colour name used in style.css)"""
     word = str(value or "?").lower()
@@ -213,21 +209,19 @@ def tag_for(run: dict | None):
     return describe
 
 
-def speech(parts: list[tuple[str, object]], run: dict | None) -> None:
-    """parts: ("lead", text), ("head", text) or ("list", texts)"""
-    describe, out = tag_for(run), []
-    for kind, content in parts:
-        if kind == "list":
-            items = "".join(f"<li>{cited(t, describe)}</li>" for t in as_texts(content))
-            out.append(f"<ul>{items}</ul>" if items else "")
-        elif content:
-            out.append(f'<p class="{kind}">{cited(content, describe)}</p>')
-    st.html(f'<div class="speech">{"".join(out)}</div>')
+def speech(lead, lists: list[tuple[str, object]], run: dict | None) -> None:
+    """The main statement, then lists of points, each with a heading (or "" for none)."""
+    describe = tag_for(run)
+    out = f'<p class="lead">{cited(lead, describe)}</p>' if lead else ""
+    for heading, points in lists:
+        items = "".join(f"<li>{cited(t, describe)}</li>" for t in as_texts(points))
+        if items:
+            out += "<section>" + (f'<p class="head">{heading}</p>' if heading else "") + f"<ul>{items}</ul></section>"
+    st.html(f'<div class="speech">{out}</div>')
 
 
 def turn_view(number: int, role: str, content: dict, report: dict, run: dict | None = None) -> None:
-    """One speaker's turn: the analyst on the left, the critic on the right, the judge across. `run` adds the
-    evidence behind the citations once the run is saved."""
+    """One speaker's turn, as a card. `run` adds the evidence behind the citations once the run is saved."""
     side = {"critic": "critic", "judge": "judge"}.get(role, "analyst")
     with st.container(key=f"turn_{side}_{number}"):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
@@ -236,18 +230,13 @@ def turn_view(number: int, role: str, content: dict, report: dict, run: dict | N
             if position:
                 word, kind = stance(content.get(position))
                 st.html(f'<span class="tag {kind}">{html.escape(word)}</span>', width="content")
-        if role == "critic":
-            speech([("lead", content.get("strongest_counter_argument")), ("list", content.get("objections"))], run)
-        elif role == "judge":
-            speech([("lead", content.get("summary"))], run)
-        elif role == "analyst":
-            speech([("lead", content.get("thesis")), ("list", content.get("key_points"))], run)
-        else:
-            parts = [("lead", content.get("revised_thesis"))]
-            for head, key in (("Accepts", "concessions"), ("Disputes", "rebuttals")):
-                if as_texts(content.get(key)):
-                    parts += [("head", head), ("list", content[key])]
-            speech(parts, run)
+        lead, lists = {
+            "analyst": ("thesis", [("", "key_points")]),
+            "critic": ("strongest_counter_argument", [("", "objections")]),
+            "analyst_rebuttal": ("revised_thesis", [("Accepts", "concessions"), ("Disputes", "rebuttals")]),
+            "judge": ("summary", [("What would change the judge’s mind", "what_would_change_my_mind")]),
+        }[role]
+        speech(content.get(lead), [(heading, content.get(key)) for heading, key in lists], run)
         for issue in hard_issues(report):
             st.warning(plain(issue["detail"]), title=MISTAKES[issue["kind"]])
         corrected = len(report["errors_in_draft"]) - len(hard_issues(report))
@@ -271,7 +260,7 @@ def price_chart(run: dict) -> None:
     lines = [("Close", "solid", 2.5), ("50-day average", "dashed", 1.5), ("200-day average", "dotted", 1.5)]
     st.echarts_chart(
         {
-            "color": ["#1b1013", "#1238ff", "#c98a72"],
+            "color": ["#16202c", "#0f766e", "#94a1b0"],
             "legend": {},
             "tooltip": {"trigger": "axis", "valueFormatter": "%,.2f"},
             "dataset": {"source": df},
@@ -280,7 +269,7 @@ def price_chart(run: dict) -> None:
             "series": [{"type": "line", "name": name, "showSymbol": False, "encode": {"x": "Date", "y": name},
                         "lineStyle": {"type": style, "width": width}} for name, style, width in lines],
         },
-        height=360, key="price_chart",
+        height=580, key="price_chart",
         alt=f"{run['meta']['company']} daily closing price over the last year, last at {run['facts']['last_close']}",
     )
 
@@ -296,8 +285,8 @@ def briefing_view(path: str, run: dict) -> None:
             st.subheader(plain(meta["company"]), width="content", anchor=False)
             model = "" if meta["model"] == "?" else f" · {plain(meta['model'])}"
             st.caption(f"{plain(meta['ticker'])} · {run['when']}{model} · {metrics['seconds']:.0f} s", width="content")
-        st.html(f'<p class="verdict"><span class="unseen">Verdict: </span>{html.escape(word)}<i></i></p>')
-        words, line = st.columns([1.15, 1], gap="large", vertical_alignment="bottom")
+        words, line = st.columns([1, 1.15], gap="large", vertical_alignment="center")
+        words.html(f'<p class="verdict"><span class="unseen">Verdict: </span>{html.escape(word)}</p>')
         words.markdown(plain(verdict.get("summary", "")))
         if run.get("closes"):
             line.html(price_line(run["closes"]))
@@ -317,13 +306,10 @@ def briefing_view(path: str, run: dict) -> None:
     with debate:
         if left:
             st.markdown("The red notes mark things the AI got wrong and the fact check caught. The page itself is working.")
-        for n, d in enumerate(run["debate"]):
-            turn_view(n, d["role"], d["content"], d["grounding"], run)
-        turn_view(len(run["debate"]), "judge", verdict, run["judge_grounding"], run)
-        if as_texts(verdict.get("what_would_change_my_mind")):
-            with st.container(key="mind"):
-                st.markdown("#### What would change the judge’s mind")
-                bullets(verdict["what_would_change_my_mind"])
+        with st.container(key="debate"):  # claim and answer side by side, then the rest across
+            for n, d in enumerate(run["debate"]):
+                turn_view(n, d["role"], d["content"], d["grounding"], run)
+            turn_view(len(run["debate"]), "judge", verdict, run["judge_grounding"], run)
         st.caption("The judge also gives a confidence, but it is almost always 0.7, so it is left out here.")
     with news:
         st.markdown(f"{metrics['headlines']} headlines: {metrics['not_news']} dropped as price or advert pages, "
@@ -331,10 +317,12 @@ def briefing_view(path: str, run: dict) -> None:
         st.caption("The number is how the model rated each story, from -1 (bad for the stock) to +1 (good).")
         st.html(news_rows(run["headlines"]))
     with prices:
-        price_chart(run)
-        st.table({FACT_NAMES[k]: ("Yes" if v else "No") if isinstance(v, bool) else show(k, v)
+        chart, table = st.columns([1.7, 1], gap="large")
+        with chart:
+            price_chart(run)
+        table.table({FACT_NAMES[k]: ("Yes" if v else "No") if isinstance(v, bool) else show(k, v)
                   for k, v in facts.items() if k in FACT_NAMES and not k.startswith("news_") and v is not None},
-                 border="horizontal", width="content", alt="Price and market facts the agents could cite")
+                 border="horizontal", alt="Price and market facts the agents could cite")
         if "vs_nifty50_6m" in facts or "india_vix" in facts:
             st.caption("Prices are from Yahoo Finance, or NSE for small (SME) stocks. The Nifty 50, market and dividend rows are from NSE, for personal, "
                        "non-commercial use.")
@@ -407,7 +395,7 @@ with st.container(key="hero"):
                                  index=options.index(DEFAULT_MODEL) if DEFAULT_MODEL in options else 0)
     start = False
     if not job:
-        st.html('<p class="ask">Check a stock<i></i></p>')
+        st.html('<p class="ask">Check a stock</p>')
         names = stock_list()
         ticker = company = ""
         with st.container(key="ask", horizontal=True, vertical_alignment="bottom"):

@@ -1,11 +1,11 @@
 [theme]
 base = "light"
-primaryColor = "#1238ff"
+primaryColor = "#0f766e"
 backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#fbece6"
-textColor = "#1b1013"
-borderColor = "#d9c4bb"
-baseRadius = "none"
+secondaryBackgroundColor = "#f3f5f7"
+textColor = "#16202c"
+borderColor = "#d8dee5"
+baseRadius = "small"
 baseFontSize = 17
 font = "Schibsted, Helvetica Neue, Arial, sans-serif"
 headingFont = "Schibsted, Helvetica Neue, Arial, sans-serif"
