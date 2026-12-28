@@ -1,4 +1,5 @@
 """The web page, driven without a browser and with a fake model (no Ollama or internet needed)."""
+import json
 import sys
 import time
 from pathlib import Path
@@ -49,7 +50,7 @@ def finish(at):
 
 def test_first_visit_has_no_errors(app):
     app.run()
-    assert not app.exception and "Start debate" in app.info[0].value
+    assert not app.exception and "Check this stock" in app.info[0].value
 
 
 def test_demo_debate_runs_and_opens_its_briefing(app):
@@ -69,8 +70,29 @@ def test_saved_briefing_opens(app):
     assert not app.exception and app.metric[0].label == "Last close"
 
 
+def test_older_briefing_is_checked_with_todays_rules(app):
+    path = war_room.WarRoom(llm.ScriptedLLM(responder=responder), "Acme", "ACME.NS", out_dir=str(app.out),
+                            on_step=lambda text: None).run(offline_news(), offline_prices()).with_suffix(".json")
+    run = json.loads(path.read_text(encoding="utf-8"))
+    run["debate"][1]["content"]["objections"] = ["The stock looks overbought [Q:rsi_14]"]  # the demo's RSI is about 21
+    path.write_text(json.dumps(run), encoding="utf-8")
+    app.run()
+    assert not app.exception and any("overbought means above 70" in w.value for w in app.warning)
+
+
+def test_no_real_news_stops_the_debate(app, monkeypatch):
+    monkeypatch.setattr("data_sources.fetch_news", lambda *a, **k: [{"title": "Compare with"}] * 5)
+    monkeypatch.setattr("data_sources.fetch_prices", lambda *a, **k: offline_prices())
+    app.run()
+    app.selectbox(key="stock").select("Tiny Co (TINY-SM)").run()
+    app.button(key="start").click().run()
+    finish(app)
+    assert any("No real news" in e.value for e in app.error)
+
+
 def test_other_stock_needs_a_ticker_and_a_name(app):
     app.run()
+    assert app.button(key="start").disabled  # nothing picked yet
     app.selectbox(key="stock").select("Another stock…").run()
     assert app.button(key="start").disabled
 

@@ -12,7 +12,7 @@ from llm import ScriptedLLM  # noqa: E402
 from nse_mcp import NSEError, nse_facts, nse_prices  # noqa: E402
 from quant import price_facts  # noqa: E402
 from audit import Auditor, hard_issues, numbers  # noqa: E402
-from stories import is_news, merge_stories  # noqa: E402
+from stories import is_news, merge_stories, names_company  # noqa: E402
 from war_room import Evidence, SentimentAgent, WarRoom, show, stance  # noqa: E402
 
 
@@ -105,6 +105,31 @@ def test_audit_checks_moving_average_claims():
     assert found("The lack of a golden cross is a concern") == []
 
 
+def test_audit_checks_oversold_and_overbought():
+    # From real runs: 41.8 called oversold, 55 called overbought.
+    def found(rsi, text):
+        return [i["kind"] for i in Auditor({}, {"Q:rsi_14": rsi}).check(text)]
+    assert found(41.8, "The RSI 14 is at 41.8, suggesting the stock is in oversold territory [Q:rsi_14].") == ["wrong_trend"]
+    assert found(54.0, "The drawdown suggests that the stock may be overbought") == ["wrong_trend"]
+    assert found(30.8, "RSI is 30.8, indicating oversold conditions [Q:rsi_14]") == []
+    assert found(71.2, "The RSI of 71.2 suggests the stock may be overbought [Q:rsi_14]") == []
+    for fair in ("An RSI of 41.8 is not definitively oversold", "It is neither overbought nor oversold",
+                 "The stock may be nearing oversold levels", "A move in the RSI into overbought territory",
+                 "The thesis cites the RSI 14 at 41.8 as indicating oversold territory"):
+        assert found(41.8, fair) == [], fair
+
+
+def test_audit_reads_one_amount_in_different_units():
+    # A false alarm in a real run: the headline said 47.9 million, the analyst 4.79 crore.
+    a = Auditor({"N1": {"title": "Acme gets tax order of 47.9 million rupees"}, "N2": {"title": "Acme faces demand of Rs. 4,79,19,948"},
+                 "N3": {"title": "Acme opens plant"}}, {}, "Acme")
+    found = lambda t: [i["kind"] for i in a.check(t) if i["kind"] != "off_topic"]  # noqa: E731
+    assert found("A tax demand of ₹4.79 crore [N1]") == [] and found("A tax demand of ₹4.79 crore [N2]") == []
+    assert found("A tax demand of ₹479.19 lakh [N2]") == []  # cut off, not rounded
+    assert found("A tax demand of ₹4.79 crore [N3]") == ["miscited"]
+    assert found("A tax demand of ₹4.79 lakh [N1]") == ["wrong_number"]
+
+
 def test_same_story_counted_once_and_listing_pages_dropped():
     titles = ["Acme, Rolls plan 400-acre engine plant in Andhra Pradesh", "Rolls and Acme eye Andhra engine plant",
               "Acme recalls 5,000 pumps after fault"]
@@ -112,12 +137,25 @@ def test_same_story_counted_once_and_listing_pages_dropped():
     assert [len(s["also"]) for s in stories] == [1, 0]
     assert not is_news("Second Hand 2021 Maruti Baleno for sale at Rs. 5,45,000")
     assert not is_news("Acme Share Price Today - Acme on NSE/BSE")
+    # From a real debate on a small company: the news score was +0.58 and none of it was news.
+    for page in ("Baby Job Co., Ltd. (293A.T) Seasonal Returns Chart - Yahoo Finance", "Acme Limited Market Cap – NSE:ACME",
+                 "Nifty SME Emerge Live | NSE Nifty SME Emerge Index Today - S&P CNX Nifty SME Emerge", "Compare with",
+                 "Bionik Laboratories Corp. (BNKL) Company Profile & Facts - Yahoo Finance",
+                 "ACME.NS Purchase info | investment information for Acme Limited stock"):
+        assert not is_news(page), page
     assert is_news("Acme share price falls 4% after weak results")
+    assert is_news("Acme's market cap crosses Rs 1 lakh crore") and is_news("Acme Share Price gains 2.71% today")
+
+
+def test_headline_must_name_the_company():
+    assert names_company("HAL shares to hit Rs 8,000?", "Hindustan Aeronautics", "HAL.NS")
+    assert names_company("Aatmaj opens a hospital", "AATMAJ HEALTHCARE", "AATMAJ-SM.NS")
+    assert not names_company("Baby Job Co., Ltd. healthcare holdings", "AATMAJ HEALTHCARE", "AATMAJ-SM.NS")
 
 
 def test_facts_are_shown_with_units():
     assert show("Q:return_1d_pct", 0.13) == "+0.13%"
-    assert show("Q:rsi_14", 30.8) == "30.8"
+    assert show("Q:rsi_14", 41.8) == "41.8 (normal, between 30 and 70)"
 
 
 def test_stance_is_normalised():

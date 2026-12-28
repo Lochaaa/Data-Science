@@ -10,6 +10,14 @@
 .st-key-masthead h1 { font-size: 1.15rem; font-weight: 800; letter-spacing: -.02em; padding: 0; }
 .st-key-masthead [data-testid="stCaptionContainer"] { color: var(--ink); opacity: 1; }
 
+/* the search */
+.st-key-picker { padding: .6rem var(--side) 1.8rem; gap: .5rem; }
+.st-key-picker [data-testid="stWidgetLabel"] p { font-size: 1.4rem; font-weight: 700; letter-spacing: -.03em; }
+.st-key-ask :is([data-testid="stTextInput"], .stTextInput) [data-testid="stWidgetLabel"] p { font-size: 1rem; }
+.st-key-ask .st-key-stock { flex: 1 1 22rem; min-width: min(100%, 18rem); }
+.st-key-ask .stButton button { padding-inline: 1.6rem; }
+.st-key-picker [data-testid="stCaptionContainer"] { color: var(--ink); opacity: 1; }
+
 /* the verdict, as a poster. The colour is the answer */
 [class*="st-key-band_"] { padding: 2.2rem var(--side) 2.6rem; gap: 1.6rem; color: #fff; background: var(--ink); --dot: var(--pink); }
 .st-key-band_bullish { background: var(--blue); }
@@ -56,9 +64,6 @@
 
 /* controls */
 [data-testid="stSidebar"] h2 { font-size: 1.7rem; font-weight: 800; letter-spacing: -.045em; }
-[data-testid="stSidebar"] .stButton button { background: var(--ink); border-color: var(--ink); color: #fff; min-height: 3.3rem; }
-[data-testid="stSidebar"] .stButton button:hover:enabled { background: var(--blue); border-color: var(--blue); }
-[data-testid="stSidebar"] .stButton button:disabled { background: transparent; border-color: var(--ink); color: var(--ink); }
 .stButton button p { font-weight: 700; }
 .st-key-band_live .stButton button { background: var(--ink); border-color: var(--ink); color: #fff; }
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: var(--ink); opacity: 1; }

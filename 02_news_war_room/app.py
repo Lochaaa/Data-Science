@@ -17,11 +17,12 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from audit import CITE_RE, as_texts, hard_issues
+from audit import CITE_RE, as_texts, audit_run, hard_issues
 from benchmark import STOCKS
 from data_sources import fetch_news, fetch_prices, nse_stocks, offline_news, offline_prices
 from llm import DEFAULT_MODEL, LLM, OLLAMA_URL
 from nse_mcp import nse_facts
+from stories import is_news, names_company
 from war_room import WarRoom, show
 
 BRIEFINGS = Path(__file__).resolve().parent / "briefings"
@@ -31,6 +32,13 @@ SPEAKER = {
     "critic": "Critic",
     "analyst_rebuttal": "Analyst replies",
     "judge": "Judge",
+}
+MISTAKES = {  # audit.py's kinds of issue, in plain words
+    "invalid_id": "AI mistake: it named a source that doesn't exist",
+    "wrong_number": "AI mistake: wrong number",
+    "lost_sign": "AI mistake: it left out a minus sign",
+    "wrong_trend": "AI mistake: this isn't true",
+    "miscited": "AI mistake: real number, wrong source",
 }
 STANCES = ("bullish", "bearish", "neutral")  # each has its own colour in style.css
 FACT_NAMES = {
@@ -54,6 +62,11 @@ FACT_NAMES = {
 # --------------------------------------------------------------------------- #
 class Stopped(Exception):
     pass
+
+
+def real_news(headlines: list[dict], company: str, ticker: str) -> int:
+    """How many headlines are news, not price pages or adverts, and mention the company."""
+    return sum(is_news(h["title"]) and names_company(h["title"], company, ticker) for h in headlines)
 
 
 class Job:
@@ -81,11 +94,11 @@ class Job:
                 headlines, prices, extra = offline_news(), offline_prices(), {}
             else:
                 headlines, prices = fetch_news(self.company, days=self.days), fetch_prices(self.ticker)
-                if len(headlines) < 3 and self.days < 30:
+                if real_news(headlines, self.company, self.ticker) < 3 and self.days < 30:
                     self._step("Little news, so looking back 30 days…")
                     headlines = fetch_news(self.company, days=30)
-                if not headlines:
-                    raise RuntimeError(f"No headlines for “{self.company}” in the last 30 days, "
+                if not real_news(headlines, self.company, self.ticker):
+                    raise RuntimeError(f"No real news about “{self.company}” in the last 30 days, "
                                        "so there is nothing to debate. Small companies often have no news.")
                 extra = nse_facts(self.ticker, on_step=self._step) if self.nse else {}
             room = WarRoom(LLM(self.model), self.company, self.ticker, rounds=self.rounds, out_dir=str(BRIEFINGS),
@@ -135,9 +148,20 @@ def load(path: str, _mtime: float) -> dict | None:
     stem = Path(path).stem  # RELIANCE_NS_20261228_181734
     stamp = pd.to_datetime(stem[-15:], format="%Y%m%d_%H%M%S", errors="coerce")
     run.setdefault("meta", {"company": run["metrics"]["company"], "ticker": stem[:-16].replace("_", "."), "model": "?"})
+    recheck(run)
     run["when"] = f"{stamp:%d %b %Y, %H:%M}" if pd.notna(stamp) else "unknown time"
     run["when_short"] = f"{stamp:%d %b %H:%M}" if pd.notna(stamp) else stem
     return run
+
+
+def recheck(run: dict) -> None:
+    """Apply today's fact-check rules to an older briefing, which was checked with the rules of its day."""
+    turns = [d["grounding"] for d in run["debate"]] + [run["judge_grounding"]]
+    for old, new in zip(turns, audit_run(run, run["meta"]["company"]).values()):
+        corrected = max(0, len(old["errors_in_draft"]) - len(hard_issues(old)))
+        new["errors_in_draft"] = old["errors_in_draft"][:corrected] + hard_issues(new)
+        old.clear()
+        old.update(new)
 
 
 def saved_runs() -> dict[str, dict]:
@@ -210,7 +234,7 @@ def turn_view(number: int, role: str, content: dict, report: dict, run: dict | N
                 st.markdown("**Disputes**")
                 bullets(content["rebuttals"])
         for issue in hard_issues(report):
-            st.warning(plain(issue["detail"]), title="Failed the fact check")
+            st.warning(plain(issue["detail"]), title=MISTAKES[issue["kind"]])
         cited = list(dict.fromkeys(CITE_RE.findall(json.dumps(
             {k: v for k, v in content.items() if k != "ignored_evidence"}, ensure_ascii=False))))
         if run and cited:
@@ -264,11 +288,14 @@ def briefing_view(path: str, run: dict) -> None:
         st.metric("20-day return", show("return_20d_pct", facts["return_20d_pct"]) if "return_20d_pct" in facts else "Too new")
         st.metric("News sentiment", f"{sent['weighted_sentiment']:+.2f}",
                   help="From -1 (very negative) to +1 (very positive). Repeated stories are merged.")
-        st.metric("Fact-check errors left", len(left),
-                  help=f"{metrics['numbers_checked']} numbers were compared with the evidence in code.")
+        st.metric("AI mistakes found", len(left),
+                  help="Statements that were still wrong after the AI had one chance to fix them. They are the model's "
+                       f"mistakes, not a fault in this page. {metrics['numbers_checked']} numbers were compared with the evidence in code.")
 
     debate, news, prices, check = st.tabs(["Debate", "News", "Prices", "Fact check"])
     with debate:
+        if left:
+            st.markdown("The red notes mark things the AI got wrong and the fact check caught. The page itself is working.")
         for n, d in enumerate(run["debate"]):
             turn_view(n, d["role"], d["content"], d["grounding"], run)
         turn_view(len(run["debate"]), "judge", verdict, run["judge_grounding"], run)
@@ -301,20 +328,20 @@ def briefing_view(path: str, run: dict) -> None:
             st.caption("Prices are from Yahoo Finance, or NSE for small (SME) stocks. The Nifty 50, market and dividend rows are from NSE, for personal, "
                        "non-commercial use.")
     with check:
-        st.markdown("Plain code, not a model, checks that every cited source exists and that numbers and "
-                    "moving-average claims match it. It can't judge whether the reasoning makes sense.")
+        st.markdown("Plain code, not a model, checks that every cited source exists and that numbers, "
+                    "moving-average claims and RSI claims match it. It can't judge whether the reasoning makes sense.")
         roles = [d["role"] for d in run["debate"]] + ["judge"]
         st.dataframe(pd.DataFrame([{"Speaker": SPEAKER[role], "Citations": r["citations"],
-                                    "Numbers checked": r["numbers"], "Errors in draft": len(r["errors_in_draft"]),
-                                    "Errors left": len(hard_issues(r))} for role, r in zip(roles, reports)]),
+                                    "Numbers checked": r["numbers"], "Mistakes in draft": len(r["errors_in_draft"]),
+                                    "Mistakes left": len(hard_issues(r))} for role, r in zip(roles, reports)]),
                      hide_index=True, alt="Fact-check result for each speaker")
         for role, r in zip(roles, reports):
             for i in r["errors_in_draft"]:
                 st.markdown(f"- **{SPEAKER[role]}, first draft:** {plain(i['detail'])}")
         if left:
-            st.warning("\n".join(f"- {plain(i['detail'])}" for i in left), title="Still wrong after correction")
+            st.warning("\n".join(f"- {plain(i['detail'])}" for i in left), title="AI mistakes left after correction")
         else:
-            st.success("No errors left in this briefing.")
+            st.success("No mistakes found in this briefing.")
     markdown = Path(path).with_suffix(".md")
     if markdown.exists():
         st.download_button("Download briefing", markdown.read_text(encoding="utf-8"), file_name=markdown.name,
@@ -363,34 +390,9 @@ if models is None:
     st.error("Start the Ollama app, then refresh this page. You can still read saved briefings.",
              title="Ollama isn't running")
 
-with st.sidebar:
-    st.header("New debate", anchor=False)
-    names = stock_list()
-    choice = st.selectbox("Stock", [OTHER, DEMO, *names], index=2 + list(names.values()).index("RELIANCE.NS"), key="stock",
-                          help=f"Click and type a name or symbol to search {len(names):,} NSE stocks.")
-    if choice == OTHER:
-        ticker = st.text_input("Yahoo ticker", placeholder="WIPRO.NS", key="ticker",
-                               help="NSE stocks end in .NS, BSE stocks in .BO, US stocks have no ending.").strip().upper()
-        company = st.text_input("Company name for the news search", placeholder="Wipro", key="company").strip()
-    elif choice == DEMO:
-        ticker, company = "ASHOKA.DEMO", "Ashoka Motors (fictional)"
-    else:
-        ticker, company = names[choice], choice.rsplit(" (", 1)[0]
-    with st.expander("Settings"):
-        days = st.slider("Days of news", 1, 30, 7, key="days")
-        nse = st.toggle("Add NSE's own data", value=True, key="nse",
-                        help="For .NS stocks: comparison with the Nifty 50, market mood, dividends and splits.")
-        rounds = st.segmented_control("Debate rounds", [1, 2, 3], default=1, required=True, key="rounds")
-        options = models or [DEFAULT_MODEL]
-        model = st.selectbox("Model", options, index=options.index(DEFAULT_MODEL) if DEFAULT_MODEL in options else 0,
-                             key="model")
-    if st.button("Start debate", type="primary", width="stretch", key="start",
-                 disabled=bool(job) or not models or not (ticker and company)):
-        st.session_state.job = Job(ticker, company, model, days, rounds, nse)
-        st.session_state.pop("failed", None)
-        st.rerun()
-    st.caption("Takes one to two minutes with qwen2.5:14b.")
+picker = st.container(key="picker")
 
+with st.sidebar:
     runs = saved_runs()
     if runs and not job:
         st.header("Saved briefings", anchor=False)
@@ -398,6 +400,37 @@ with st.sidebar:
             st.session_state.briefing = next(iter(runs))
         st.selectbox("Open", list(runs), key="briefing",
                      format_func=lambda p: f"{runs[p]['when_short']} · {runs[p]['meta']['company']}")
+    st.header("Settings", anchor=False)
+    days = st.slider("Days of news", 1, 30, 7, key="days")
+    nse = st.toggle("Add NSE's own data", value=True, key="nse",
+                    help="For .NS stocks: comparison with the Nifty 50, market mood, dividends and splits.")
+    rounds = st.segmented_control("Debate rounds", [1, 2, 3], default=1, required=True, key="rounds")
+    options = models or [DEFAULT_MODEL]
+    model = st.selectbox("Model", options, index=options.index(DEFAULT_MODEL) if DEFAULT_MODEL in options else 0,
+                         key="model")
+
+if not job:
+    with picker:
+        names = stock_list()
+        ticker = company = ""
+        with st.container(key="ask", horizontal=True, vertical_alignment="bottom"):
+            choice = st.selectbox("Which stock do you want to check?", [OTHER, DEMO, *names], index=None, key="stock",
+                                  placeholder="Type a company name or symbol, such as Tata Motors")
+            if choice == OTHER:
+                ticker = st.text_input("Yahoo ticker", placeholder="WIPRO.NS", key="ticker",
+                                       help="NSE stocks end in .NS, BSE stocks in .BO, US stocks have no ending.").strip().upper()
+                company = st.text_input("Company name for the news search", placeholder="Wipro", key="company").strip()
+            elif choice == DEMO:
+                ticker, company = "ASHOKA.DEMO", "Ashoka Motors (fictional)"
+            elif choice:
+                ticker, company = names[choice], choice.rsplit(" (", 1)[0]
+            start = st.button("Check this stock", type="primary", key="start",
+                              disabled=not models or not (ticker and company))
+        st.caption(f"Search {len(names):,} NSE stocks. The debate takes one to two minutes, and the result opens below.")
+    if start:
+        st.session_state.job = Job(ticker, company, model, days, rounds, nse)
+        st.session_state.pop("failed", None)
+        st.rerun()
 
 if job:
     live_view(job)
@@ -409,4 +442,4 @@ else:
     else:
         with st.container(key="band_live"):
             st.html('<p class="verdict">Pick a stock<i></i></p>')
-            st.info("Choose one on the left and press **Start debate**. The analyst speaks first.")
+            st.info("Search for one above and press **Check this stock**. The analyst speaks first.")

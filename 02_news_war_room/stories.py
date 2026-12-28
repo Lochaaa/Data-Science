@@ -32,12 +32,23 @@ def same_story(a: set[str], b: set[str]) -> bool:
 
 
 NOT_NEWS = re.compile(r"share price today|stock price live|stock price today|share price\s*-|stock price forecast|stock price, news|"
+                      r"option(?:s)? chain|market cap\s*[–-]|interactive stock chart|seasonal returns|purchase info|insider ownership|company profile|"
+                      r"index (?:price )?today|share price(?: live today)?$|stock/share price|share/stock price|target share price|"
+                      r"share price, fundamentals|^compare with\b|yahoo finance$|^news by .* on tradingview|"
                       r"^second hand|\bimages \(|price, mileage", re.I)
 
 
 def is_news(title: str) -> bool:
     """False for price-quote pages, used-car adverts and similar pages that Google News mixes in."""
     return not NOT_NEWS.search(title)
+
+
+def names_company(title: str, company: str, ticker: str = "") -> bool:
+    """Does the headline mention the company, by a word of its name or by its stock symbol?"""
+    generic = {"limited", "ltd", "india", "industries", "company", "corporation", "healthcare", "energy", "finance", "of", "the", "and"}
+    words = name_words(company)
+    wanted = (words - generic or words) | {re.split(r"[.-]", ticker.lower())[0]}
+    return bool(wanted & set(re.findall(r"[^\W_]+", title.lower())))
 
 
 def merge_stories(headlines: list[dict], company: str) -> list[dict]:
