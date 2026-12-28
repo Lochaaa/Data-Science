@@ -10,6 +10,9 @@ failures**, which is what interviewers in 2026 actually ask about.
 | 3 | [Loop-Design Agent](03_loop_agent/) | Explicit policies for **retry / ask a human / give up**, evaluated on tasks that are impossible on purpose. |
 | 4 | [RAG Failure Autopsy](04_rag_failure_autopsy/) | Six RAG configs compared, every miss classified into a **failure taxonomy** with fix hints. |
 
+**See it first:** the [News War Room page](https://lochaaa.github.io/Data-Science/news-war-room/) shows how the model turned 0.13% into 13%, and lets you
+try to fool the fact check in your browser.
+
 Everything runs on your own PC with [Ollama](https://ollama.com). No API keys, no cost.
 
 ## One-time setup (Windows)

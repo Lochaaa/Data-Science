@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>News War Room</title>
+<meta name="description" content="AI agents argue about a stock. Plain code checks their numbers. A local, free data science project with its real results.">
+<meta property="og:title" content="News War Room"><meta property="og:description" content="AI agents argue about a stock. Plain code checks their numbers. A local, free data science project with its real results.">
+<meta property="og:type" content="website"><meta property="og:url" content="https://lochaaa.github.io/Data-Science/news-war-room/"><meta property="og:image" content="https://lochaaa.github.io/Data-Science/news-war-room/img/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%231238ff'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#f7b9a1">
+<link rel="stylesheet" href="kit/living.css"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#questions">Skip to the questions</a>
+<main data-living>
+
+<section class="lost" data-track data-sky="0 #f7b9a1, .319 #f7b9a1, .32 #c9200f, .799 #c9200f, .8 #ffffff" style="--screens:7">
+  <div data-pin>
+    <canvas id="bloom" aria-hidden="true"></canvas>
+    <div class="open">
+      <header><strong>News War Room</strong><a href="https://github.com/Lochaaa/Data-Science/tree/main/02_news_war_room">Code on GitHub</a></header>
+      <h1>The model lost a&nbsp;dot</h1>
+      <div class="lead"><p>AI agents argue about a stock. Plain code checks their numbers.</p><a class="btn" href="#check">Try to fool it</a></div>
+    </div>
+
+    <button class="fig" id="fig" type="button" aria-label="0.13 percent. Press to knock the dot out."><span class="zero">0</span><span class="dot big" id="point">.</span><span class="rest">13%</span></button>
+
+    <div class="room" data-beat=".32 .8">
+      <h2>Nobody in the room noticed.</h2>
+      <ol>
+        <li class="r1"><b class="slot" aria-hidden="true">13%</b><div><h3>Analyst</h3><p>“Reliance Industries has seen a 1-day return of 13% <i>(Q:return_1d_pct)</i>, suggesting a potential short-term rebound…”</p></div></li>
+        <li class="r2"><b aria-hidden="true">13%</b><div><h3>Critic</h3><p>“…the 1-day return of 13% <i>(Q:return_1d_pct)</i> as a potential short-term rebound, but it ignores the broader context…”</p></div></li>
+        <li class="r3"><b aria-hidden="true">13%</b><div><h3>Analyst, again</h3><p>“…the 1-day return of 13% <i>(Q:return_1d_pct)</i> suggests a potential short-term rebound…”</p></div></li>
+      </ol>
+      <div class="passed"><h2>And my checker passed&nbsp;it.</h2><p>It only checked that the source they named was real. It was. It said 0.13%.</p></div>
+    </div>
+
+    <div class="turn" data-beat=".8 1">
+      <h2><span data-act="slam" data-by=".25">Look it up</span><span class="dot" data-dot>.</span></h2>
+      <p>Three turns of the debate leaned on a number that plain code can check. Now it does.</p>
+    </div>
+  </div>
+</section>
+
+<section class="try" id="check" data-sky="#ffffff">
+  <h2>Try to get a lie past&nbsp;<span class="nb">it<span class="dot" data-dot>.</span></span></h2>
+  <div class="bench">
+    <div class="say">
+      <label for="claim">Write a sentence about Reliance’s share price</label>
+      <textarea id="claim" rows="3" maxlength="220" spellcheck="false">Reliance rose 13% in a day.</textarea>
+      <div class="chips" id="chips">
+        <button type="button">It gained 11.01% over 20 days.</button>
+        <button type="button">The price is above its 200-day moving average.</button>
+        <button type="button">Reliance rose 0.13% in a day.</button>
+        <button type="button">RSI is 30.8, so the price will double by Friday.</button>
+      </div>
+      <div class="verdict" id="verdict" role="status"><p class="head">13% is not on the board.</p><p class="why">The day’s real move was +0.13%.</p></div>
+    </div>
+    <div class="board">
+      <h3>What the code knows</h3>
+      <dl>
+        <div><dt>1-day return</dt><dd>+0.13%</dd></div><div><dt>5-day return</dt><dd>−1.25%</dd></div>
+        <div><dt>20-day return</dt><dd>−11.01%</dd></div><div><dt>120-day return</dt><dd>−5.64%</dd></div>
+        <div><dt>Last close</dt><dd>₹1,230.40</dd></div><div><dt>50-day average</dt><dd>₹1,285.61</dd></div>
+        <div><dt>200-day average</dt><dd>₹1,306.73</dd></div><div><dt>From 1-year high</dt><dd>−22.37%</dd></div>
+        <div><dt>RSI, 14 days</dt><dd>30.8</dd></div>
+      </dl>
+      <p>Real figures for Reliance Industries, 28 December 2026. The number and trend rules are the app’s own, copied into this page. The app also checks which source each sentence cites.</p>
+    </div>
+  </div>
+</section>
+
+<section class="pile" data-track data-sky="#1238ff" style="--screens:3.4">
+  <div data-pin>
+    <div class="words">
+      <h2>One story, 24&nbsp;<span class="nb">headlines<span class="dot" data-dot>.</span></span></h2>
+      <div class="swap">
+        <p data-beat="0 .5" data-fade>A search for TCS brought back 40 headlines. Taken one by one, the news looked bad.</p>
+        <p data-beat=".5 1" data-fade>24 of them were the same report about H-1B visas. Merged into one story, the news looks mildly good.</p>
+      </div>
+      <div class="score"><b id="score">−0.15</b><span>TCS news score,<br>from −1 to +1</span></div>
+    </div>
+    <div class="table" aria-hidden="true"><i data-beat="0 .5" data-form="wall" data-stiffness="70"></i><i data-beat=".5 1" data-form="merged" data-stiffness="44"></i></div>
+  </div>
+</section>
+
+<section class="cast" data-sky="#f7b9a1">
+  <h2>One model plays four&nbsp;<span class="nb">people<span class="dot" data-dot>.</span></span></h2>
+  <div class="who">
+    <div><h3>Plain code</h3><dl>
+      <div><dt>Scout</dt><dd>Fetches headlines, drops adverts, merges repeats</dd></div>
+      <div><dt>Quant</dt><dd>Works out returns, averages and swings from prices</dd></div>
+      <div><dt>Fact check</dt><dd>Compares what is said with the evidence, and sends errors back once</dd></div></dl></div>
+    <div><h3>qwen2.5:14b, on one gaming PC</h3><dl>
+      <div><dt>Sentiment</dt><dd>Scores each story from bad to good</dd></div>
+      <div><dt>Analyst</dt><dd>Makes a case and cites a source for every point</dd></div>
+      <div><dt>Critic</dt><dd>Attacks it</dd></div>
+      <div><dt>Judge</dt><dd>Decides, or says there isn’t enough to go on</dd></div></dl></div>
+  </div>
+  <figure><img src="img/app.webp" width="1500" height="999" loading="lazy" alt="The app after a debate on Bajaj Finance: a bullish verdict with a short summary, the last close, 20-day return, news sentiment, zero fact-check errors left, and the analyst's cited argument."><figcaption>A real run on Bajaj Finance. 54 seconds, start to verdict. It’s for learning, not investment advice.</figcaption></figure>
+</section>
+
+<section class="proof" data-sky="#ffffff">
+  <h2>Two false statements became&nbsp;<span class="nb">none<span class="dot" data-dot>.</span></span></h2>
+  <p class="lede">That is too few to prove much. Here is every turn, so you can judge. 16 stocks, four turns each, one run per version.</p>
+  <div class="runs">
+    <figure><svg viewBox="0 0 320 80" role="img" aria-label="64 turns, 2 with a false statement"><circle cx="10" cy="10" r="5.5"/><circle cx="30" cy="10" r="5.5"/><circle cx="50" cy="10" r="5.5"/><circle cx="70" cy="10" r="9" class="bad"/><circle cx="90" cy="10" r="5.5"/><circle cx="110" cy="10" r="5.5"/><circle cx="130" cy="10" r="5.5"/><circle cx="150" cy="10" r="9" class="bad"/><circle cx="170" cy="10" r="5.5"/><circle cx="190" cy="10" r="5.5"/><circle cx="210" cy="10" r="5.5"/><circle cx="230" cy="10" r="5.5"/><circle cx="250" cy="10" r="5.5"/><circle cx="270" cy="10" r="5.5"/><circle cx="290" cy="10" r="5.5"/><circle cx="310" cy="10" r="5.5"/><circle cx="10" cy="30" r="5.5"/><circle cx="30" cy="30" r="5.5"/><circle cx="50" cy="30" r="5.5"/><circle cx="70" cy="30" r="5.5"/><circle cx="90" cy="30" r="5.5"/><circle cx="110" cy="30" r="5.5"/><circle cx="130" cy="30" r="5.5"/><circle cx="150" cy="30" r="5.5"/><circle cx="170" cy="30" r="5.5"/><circle cx="190" cy="30" r="5.5"/><circle cx="210" cy="30" r="5.5"/><circle cx="230" cy="30" r="5.5"/><circle cx="250" cy="30" r="5.5"/><circle cx="270" cy="30" r="5.5"/><circle cx="290" cy="30" r="5.5"/><circle cx="310" cy="30" r="5.5"/><circle cx="10" cy="50" r="5.5"/><circle cx="30" cy="50" r="5.5"/><circle cx="50" cy="50" r="5.5"/><circle cx="70" cy="50" r="5.5"/><circle cx="90" cy="50" r="5.5"/><circle cx="110" cy="50" r="5.5"/><circle cx="130" cy="50" r="5.5"/><circle cx="150" cy="50" r="5.5"/><circle cx="170" cy="50" r="5.5"/><circle cx="190" cy="50" r="5.5"/><circle cx="210" cy="50" r="5.5"/><circle cx="230" cy="50" r="5.5"/><circle cx="250" cy="50" r="5.5"/><circle cx="270" cy="50" r="5.5"/><circle cx="290" cy="50" r="5.5"/><circle cx="310" cy="50" r="5.5"/><circle cx="10" cy="70" r="5.5"/><circle cx="30" cy="70" r="5.5"/><circle cx="50" cy="70" r="5.5"/><circle cx="70" cy="70" r="5.5"/><circle cx="90" cy="70" r="5.5"/><circle cx="110" cy="70" r="5.5"/><circle cx="130" cy="70" r="5.5"/><circle cx="150" cy="70" r="5.5"/><circle cx="170" cy="70" r="5.5"/><circle cx="190" cy="70" r="5.5"/><circle cx="210" cy="70" r="5.5"/><circle cx="230" cy="70" r="5.5"/><circle cx="250" cy="70" r="5.5"/><circle cx="270" cy="70" r="5.5"/><circle cx="290" cy="70" r="5.5"/><circle cx="310" cy="70" r="5.5"/></svg><figcaption><b>2</b><span>turns with a false statement in the first version</span></figcaption></figure>
+    <figure><svg viewBox="0 0 320 80" role="img" aria-label="64 turns, 0 with a false statement"><circle cx="10" cy="10" r="5.5"/><circle cx="30" cy="10" r="5.5"/><circle cx="50" cy="10" r="5.5"/><circle cx="70" cy="10" r="5.5"/><circle cx="90" cy="10" r="5.5"/><circle cx="110" cy="10" r="5.5"/><circle cx="130" cy="10" r="5.5"/><circle cx="150" cy="10" r="5.5"/><circle cx="170" cy="10" r="5.5"/><circle cx="190" cy="10" r="5.5"/><circle cx="210" cy="10" r="5.5"/><circle cx="230" cy="10" r="5.5"/><circle cx="250" cy="10" r="5.5"/><circle cx="270" cy="10" r="5.5"/><circle cx="290" cy="10" r="5.5"/><circle cx="310" cy="10" r="5.5"/><circle cx="10" cy="30" r="5.5"/><circle cx="30" cy="30" r="5.5"/><circle cx="50" cy="30" r="5.5"/><circle cx="70" cy="30" r="5.5"/><circle cx="90" cy="30" r="5.5"/><circle cx="110" cy="30" r="5.5"/><circle cx="130" cy="30" r="5.5"/><circle cx="150" cy="30" r="5.5"/><circle cx="170" cy="30" r="5.5"/><circle cx="190" cy="30" r="5.5"/><circle cx="210" cy="30" r="5.5"/><circle cx="230" cy="30" r="5.5"/><circle cx="250" cy="30" r="5.5"/><circle cx="270" cy="30" r="5.5"/><circle cx="290" cy="30" r="5.5"/><circle cx="310" cy="30" r="5.5"/><circle cx="10" cy="50" r="5.5"/><circle cx="30" cy="50" r="5.5"/><circle cx="50" cy="50" r="5.5"/><circle cx="70" cy="50" r="5.5"/><circle cx="90" cy="50" r="5.5"/><circle cx="110" cy="50" r="5.5"/><circle cx="130" cy="50" r="5.5"/><circle cx="150" cy="50" r="5.5"/><circle cx="170" cy="50" r="5.5"/><circle cx="190" cy="50" r="5.5"/><circle cx="210" cy="50" r="5.5"/><circle cx="230" cy="50" r="5.5"/><circle cx="250" cy="50" r="5.5"/><circle cx="270" cy="50" r="5.5"/><circle cx="290" cy="50" r="5.5"/><circle cx="310" cy="50" r="5.5"/><circle cx="10" cy="70" r="5.5"/><circle cx="30" cy="70" r="5.5"/><circle cx="50" cy="70" r="5.5"/><circle cx="70" cy="70" r="5.5"/><circle cx="90" cy="70" r="5.5"/><circle cx="110" cy="70" r="5.5"/><circle cx="130" cy="70" r="5.5"/><circle cx="150" cy="70" r="5.5"/><circle cx="170" cy="70" r="5.5"/><circle cx="190" cy="70" r="5.5"/><circle cx="210" cy="70" r="5.5"/><circle cx="230" cy="70" r="5.5"/><circle cx="250" cy="70" r="5.5"/><circle cx="270" cy="70" r="5.5"/><circle cx="290" cy="70" r="5.5"/><circle cx="310" cy="70" r="5.5"/></svg><figcaption><b>0</b><span>on the same news and prices, once code checked the numbers</span></figcaption></figure>
+    <figure><svg viewBox="0 0 320 80" role="img" aria-label="64 turns, 5 with a false statement"><circle cx="10" cy="10" r="5.5"/><circle cx="30" cy="10" r="5.5"/><circle cx="50" cy="10" r="5.5"/><circle cx="70" cy="10" r="9" class="bad"/><circle cx="90" cy="10" r="5.5"/><circle cx="110" cy="10" r="5.5"/><circle cx="130" cy="10" r="5.5"/><circle cx="150" cy="10" r="5.5"/><circle cx="170" cy="10" r="5.5"/><circle cx="190" cy="10" r="5.5"/><circle cx="210" cy="10" r="5.5"/><circle cx="230" cy="10" r="5.5"/><circle cx="250" cy="10" r="5.5"/><circle cx="270" cy="10" r="5.5"/><circle cx="290" cy="10" r="5.5"/><circle cx="310" cy="10" r="5.5"/><circle cx="10" cy="30" r="5.5"/><circle cx="30" cy="30" r="5.5"/><circle cx="50" cy="30" r="5.5"/><circle cx="70" cy="30" r="5.5"/><circle cx="90" cy="30" r="5.5"/><circle cx="110" cy="30" r="9" class="bad"/><circle cx="130" cy="30" r="5.5"/><circle cx="150" cy="30" r="5.5"/><circle cx="170" cy="30" r="5.5"/><circle cx="190" cy="30" r="5.5"/><circle cx="210" cy="30" r="9" class="bad"/><circle cx="230" cy="30" r="5.5"/><circle cx="250" cy="30" r="5.5"/><circle cx="270" cy="30" r="5.5"/><circle cx="290" cy="30" r="5.5"/><circle cx="310" cy="30" r="5.5"/><circle cx="10" cy="50" r="5.5"/><circle cx="30" cy="50" r="5.5"/><circle cx="50" cy="50" r="5.5"/><circle cx="70" cy="50" r="5.5"/><circle cx="90" cy="50" r="5.5"/><circle cx="110" cy="50" r="5.5"/><circle cx="130" cy="50" r="5.5"/><circle cx="150" cy="50" r="5.5"/><circle cx="170" cy="50" r="5.5"/><circle cx="190" cy="50" r="5.5"/><circle cx="210" cy="50" r="9" class="bad"/><circle cx="230" cy="50" r="5.5"/><circle cx="250" cy="50" r="5.5"/><circle cx="270" cy="50" r="5.5"/><circle cx="290" cy="50" r="5.5"/><circle cx="310" cy="50" r="5.5"/><circle cx="10" cy="70" r="5.5"/><circle cx="30" cy="70" r="5.5"/><circle cx="50" cy="70" r="5.5"/><circle cx="70" cy="70" r="9" class="bad"/><circle cx="90" cy="70" r="5.5"/><circle cx="110" cy="70" r="5.5"/><circle cx="130" cy="70" r="5.5"/><circle cx="150" cy="70" r="5.5"/><circle cx="170" cy="70" r="5.5"/><circle cx="190" cy="70" r="5.5"/><circle cx="210" cy="70" r="5.5"/><circle cx="230" cy="70" r="5.5"/><circle cx="250" cy="70" r="5.5"/><circle cx="270" cy="70" r="5.5"/><circle cx="290" cy="70" r="5.5"/><circle cx="310" cy="70" r="5.5"/></svg><figcaption><b>5</b><span>after I gave it the stock exchange’s own data as well</span></figcaption></figure>
+  </div>
+  <div class="after">
+    <p>More data gave it more ways to be wrong. It mixed up which was ahead, the stock or the index. I added a rule for that and ran those three stocks again. It slipped once, was caught, and fixed it.</p>
+    <p>With repeats merged, the model read 451 stories instead of 640 headlines across the 16 stocks. The average debate went from 80 seconds to 58.</p>
+  </div>
+</section>
+
+<section class="limits" data-sky="#1b1013">
+  <h2>It still says 30 is higher than&nbsp;<span class="nb">39<span class="dot" data-dot>.</span></span></h2>
+  <div class="slips">
+    <blockquote><p>“The P/E ratio of 30.38 [N9] is higher than the industry average of 38.92…”</p><footer>The critic, on Larsen &amp; Toubro. Both numbers are real, so the check lets it through.</footer></blockquote>
+    <div><p class="fact">70% sure, 13 times out of 16</p><p>The judge gives almost every verdict the same confidence. I’d ignore that number.</p></div>
+    <div><p class="fact">Right sources, wrong thinking</p><p>Code can check a figure. It can’t check an argument. You still have to read it.</p></div>
+  </div>
+</section>
+
+<section class="ask" id="questions" data-sky="#fde4da">
+  <h2><span class="nb">Questions<span class="dot" data-dot>.</span></span></h2>
+  <div>
+    <details open><summary>Are its verdicts any good?</summary><p>I don’t know yet. Nobody has compared them with what prices did next. That takes weeks of waiting, and it’s the next test.</p></details>
+    <details><summary>Can I trade on it?</summary><p>No. It places no trades and it isn’t investment advice. It’s a project about catching an AI’s mistakes.</p></details>
+    <details><summary>What does it cost?</summary><p>Nothing. The model is free and runs on your own PC. The news and prices come from free sources.</p></details>
+    <details><summary>What PC does it need?</summary><p>I ran it on Windows with a 16 GB graphics card, an RX 9070 XT. The model is about 9 GB. A smaller one, qwen2.5:7b, is an option in the settings, but I haven’t measured it here.</p></details>
+    <details><summary>What leaves my computer?</summary><p>The stock you ask about, because it has to fetch headlines and prices. The debate itself stays on your PC.</p></details>
+    <details><summary>Were these results real?</summary><p>Yes, real runs with qwen2.5:14b on 28 December 2026. The project’s automatic tests are separate. They use a scripted stand-in for the model.</p></details>
+  </div>
+</section>
+
+<section class="end" data-sky="#f7b9a1">
+  <h2>Mind the dot.</h2>
+  <div class="last"><p>All the code, the results and the mistakes are in the open.</p><a class="btn" href="https://github.com/Lochaaa/Data-Science/tree/main/02_news_war_room">See the code on GitHub</a></div>
+  <p class="again" role="img" aria-label="0.13 percent"><span>0</span><span class="dot big" data-dot>.</span><span>13%</span></p>
+  <footer><p>News War Room, by Lochaaa. For learning only, not investment advice. Not connected to any company named here.</p></footer>
+</section>
+
+<i id="friend" aria-hidden="true"></i>
+<div data-cards="#cards"></div>
+<script type="application/json" id="cards">{"count":40,"phoneCount":40,"size":150,"ratio":0.68,"radius":0.03,"shadow":0.22,"gloss":0,"cell":[384,261]}</script>
+</main>
+<script src="kit/living.js"></script><script src="check.js"></script><script src="page.js"></script>
+</body></html>
