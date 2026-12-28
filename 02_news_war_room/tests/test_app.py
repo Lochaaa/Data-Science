@@ -24,6 +24,8 @@ def app(tmp_path, monkeypatch):
     script = tmp_path / "app.py"
     script.write_text(source.replace(line, f"BRIEFINGS = Path({str(tmp_path / 'out')!r})"), encoding="utf-8")
 
+    (tmp_path / "style.css").write_text((ROOT / "style.css").read_text(encoding="utf-8"), encoding="utf-8")
+
     class Reply:
         def raise_for_status(self): pass
         def json(self): return {"models": [{"name": "qwen2.5:14b"}]}

@@ -7,6 +7,7 @@ thread, so clicking around the page does not interrupt it, and every run is save
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 import threading
@@ -26,12 +27,12 @@ from war_room import WarRoom, show
 BRIEFINGS = Path(__file__).resolve().parent / "briefings"
 DEMO, OTHER = "Demo company (works offline)", "Another stock…"
 SPEAKER = {
-    "analyst": ("Analyst", ":material/trending_up:"),
-    "critic": ("Critic", ":material/gavel:"),
-    "analyst_rebuttal": ("Analyst replies", ":material/reply:"),
-    "judge": ("Judge", ":material/balance:"),
+    "analyst": "Analyst",
+    "critic": "Critic",
+    "analyst_rebuttal": "Analyst replies",
+    "judge": "Judge",
 }
-STANCE = {"bullish": (":material/arrow_upward:", "green"), "bearish": (":material/arrow_downward:", "red")}
+STANCES = ("bullish", "bearish", "neutral")  # each has its own colour in style.css
 FACT_NAMES = {
     "last_close": "Last close", "as_of": "Prices up to", "return_1d_pct": "1-day return", "return_5d_pct": "5-day return",
     "return_20d_pct": "20-day return", "return_120d_pct": "120-day return",
@@ -157,10 +158,15 @@ def bullets(items) -> None:
     st.markdown("\n".join(f"- {plain(t)}" for t in as_texts(items)))
 
 
-def stance_badge(value, prefix: str = "") -> None:
+def stance(value) -> tuple[str, str]:
+    """(word to show, colour name used in style.css)"""
     word = str(value or "?").lower()
-    icon, color = STANCE.get(word, (":material/remove:", "gray"))
-    st.badge(f"{prefix}{word.capitalize()}", icon=icon, color=color)
+    return word.capitalize(), word if word in STANCES else "neutral"
+
+
+def stance_tag(value) -> None:
+    word, kind = stance(value)
+    st.html(f'<span class="tag {kind}">{html.escape(word)}</span>')
 
 
 def describe(evidence_id: str, headlines: dict, facts: dict) -> str:
@@ -173,18 +179,20 @@ def describe(evidence_id: str, headlines: dict, facts: dict) -> str:
     return f"**{plain(evidence_id)}** is not in the evidence"
 
 
-def turn_view(role: str, content: dict, report: dict, run: dict | None = None) -> None:
-    """One speaker's turn. `run` adds the evidence behind the citations once the run is saved."""
-    name, icon = SPEAKER[role]
-    with st.chat_message(name, avatar=icon):
-        with st.container(horizontal=True, vertical_alignment="center"):
-            st.markdown(f"**{name}**", width="content")
-            position = {"analyst": "stance", "analyst_rebuttal": "revised_stance", "judge": "verdict"}.get(role)
-            if position:
-                stance_badge(content.get(position))
-            fixed = len(report["errors_in_draft"]) - len(hard_issues(report))
-            if fixed > 0:
-                st.badge(f"{fixed} corrected", icon=":material/build:", color="blue")
+def turn_view(number: int, role: str, content: dict, report: dict, run: dict | None = None) -> None:
+    """One speaker's turn: who on the left, what they said on the right. `run` adds the evidence behind the
+    citations once the run is saved."""
+    with st.container(key=f"turn_{number}"):
+        who, said = st.columns([1, 2.6], gap="large")
+    with who:
+        st.markdown(f"#### {SPEAKER[role]}")
+        position = {"analyst": "stance", "analyst_rebuttal": "revised_stance", "judge": "verdict"}.get(role)
+        if position:
+            stance_tag(content.get(position))
+        fixed = len(report["errors_in_draft"]) - len(hard_issues(report))
+        if fixed > 0:
+            st.caption(f"{fixed} {'error' if fixed == 1 else 'errors'} corrected after the fact check")
+    with said:
         if role == "critic":
             st.markdown(plain(content.get("strongest_counter_argument", "")))
             bullets(content.get("objections"))
@@ -202,7 +210,7 @@ def turn_view(role: str, content: dict, report: dict, run: dict | None = None) -
                 st.markdown("**Disputes**")
                 bullets(content["rebuttals"])
         for issue in hard_issues(report):
-            st.warning(plain(issue["detail"]), icon=":material/error:", title="Failed the fact check")
+            st.warning(plain(issue["detail"]), title="Failed the fact check")
         cited = list(dict.fromkeys(CITE_RE.findall(json.dumps(
             {k: v for k, v in content.items() if k != "ignored_evidence"}, ensure_ascii=False))))
         if run and cited:
@@ -218,9 +226,10 @@ def price_chart(run: dict) -> None:
     df = pd.DataFrame({"Date": list(closes), "Close": list(closes.values())})
     df["50-day average"] = df["Close"].rolling(50).mean().round(2)
     df["200-day average"] = df["Close"].rolling(200).mean().round(2)
-    lines = [("Close", "solid", 2), ("50-day average", "dashed", 1.5), ("200-day average", "dotted", 1.5)]
+    lines = [("Close", "solid", 2.5), ("50-day average", "dashed", 1.5), ("200-day average", "dotted", 1.5)]
     st.echarts_chart(
         {
+            "color": ["#1b1013", "#1238ff", "#c98a72"],
             "legend": {},
             "tooltip": {"trigger": "axis", "valueFormatter": "%,.2f"},
             "dataset": {"source": df},
@@ -239,32 +248,34 @@ def briefing_view(path: str, run: dict) -> None:
     reports = [d["grounding"] for d in run["debate"]] + [run["judge_grounding"]]
     left = [i for r in reports for i in hard_issues(r)]
 
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.subheader(plain(meta["company"]), width="content", anchor=False)
-        stance_badge(verdict.get("verdict"), "Verdict: ")
-    model = "" if meta["model"] == "?" else f" · {plain(meta['model'])}"
-    st.caption(f"{plain(meta['ticker'])} · {run['when']}{model} · {metrics['seconds']:.0f} s")
-    st.markdown(plain(verdict.get("summary", "")))
+    word, kind = stance(verdict.get("verdict"))
+    with st.container(key=f"band_{kind}"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.subheader(plain(meta["company"]), width="content", anchor=False)
+            model = "" if meta["model"] == "?" else f" · {plain(meta['model'])}"
+            st.caption(f"{plain(meta['ticker'])} · {run['when']}{model} · {metrics['seconds']:.0f} s", width="content")
+        st.html(f'<p class="verdict"><span class="unseen">Verdict: </span>{html.escape(word)}<i></i></p>')
+        st.markdown(plain(verdict.get("summary", "")))
 
-    with st.grid(4):
+    with st.container(key="figures_wrong" if left else "figures"), st.grid(4):
         day = facts.get("return_1d_pct")
         st.metric("Last close", f"{facts['last_close']:,.2f}", None if day is None else f"{day:+.2f}% in 1 day",
-                  border=True, height="stretch")
-        st.metric("20-day return", show("return_20d_pct", facts["return_20d_pct"]) if "return_20d_pct" in facts else "Too new", border=True, height="stretch")
-        st.metric("News sentiment", f"{sent['weighted_sentiment']:+.2f}", border=True, height="stretch",
+                  delta_color="off")
+        st.metric("20-day return", show("return_20d_pct", facts["return_20d_pct"]) if "return_20d_pct" in facts else "Too new")
+        st.metric("News sentiment", f"{sent['weighted_sentiment']:+.2f}",
                   help="From -1 (very negative) to +1 (very positive). Repeated stories are merged.")
-        st.metric("Fact-check errors left", len(left), border=True, height="stretch",
+        st.metric("Fact-check errors left", len(left),
                   help=f"{metrics['numbers_checked']} numbers were compared with the evidence in code.")
 
-    debate, news, prices, check = st.tabs([":material/forum: Debate", ":material/newspaper: News",
-                                           ":material/show_chart: Prices", ":material/fact_check: Fact check"])
+    debate, news, prices, check = st.tabs(["Debate", "News", "Prices", "Fact check"])
     with debate:
-        for d in run["debate"]:
-            turn_view(d["role"], d["content"], d["grounding"], run)
-        turn_view("judge", verdict, run["judge_grounding"], run)
+        for n, d in enumerate(run["debate"]):
+            turn_view(n, d["role"], d["content"], d["grounding"], run)
+        turn_view(len(run["debate"]), "judge", verdict, run["judge_grounding"], run)
         if as_texts(verdict.get("what_would_change_my_mind")):
-            st.markdown("**What would change the judge's mind**")
-            bullets(verdict["what_would_change_my_mind"])
+            with st.container(key="mind"):
+                st.markdown("#### What would change the judge’s mind")
+                bullets(verdict["what_would_change_my_mind"])
         st.caption("The judge also gives a confidence, but it is almost always 0.7, so it is left out here.")
     with news:
         st.markdown(f"{metrics['headlines']} headlines: {metrics['not_news']} dropped as price or advert pages, "
@@ -293,17 +304,17 @@ def briefing_view(path: str, run: dict) -> None:
         st.markdown("Plain code, not a model, checks that every cited source exists and that numbers and "
                     "moving-average claims match it. It can't judge whether the reasoning makes sense.")
         roles = [d["role"] for d in run["debate"]] + ["judge"]
-        st.dataframe(pd.DataFrame([{"Speaker": SPEAKER[role][0], "Citations": r["citations"],
+        st.dataframe(pd.DataFrame([{"Speaker": SPEAKER[role], "Citations": r["citations"],
                                     "Numbers checked": r["numbers"], "Errors in draft": len(r["errors_in_draft"]),
                                     "Errors left": len(hard_issues(r))} for role, r in zip(roles, reports)]),
                      hide_index=True, alt="Fact-check result for each speaker")
         for role, r in zip(roles, reports):
             for i in r["errors_in_draft"]:
-                st.markdown(f"- **{SPEAKER[role][0]}, first draft:** {plain(i['detail'])}")
+                st.markdown(f"- **{SPEAKER[role]}, first draft:** {plain(i['detail'])}")
         if left:
             st.warning("\n".join(f"- {plain(i['detail'])}" for i in left), title="Still wrong after correction")
         else:
-            st.success("No errors left in this briefing.", icon=":material/check_circle:")
+            st.success("No errors left in this briefing.")
     markdown = Path(path).with_suffix(".md")
     if markdown.exists():
         st.download_button("Download briefing", markdown.read_text(encoding="utf-8"), file_name=markdown.name,
@@ -319,14 +330,17 @@ def live_view(job: Job) -> None:
         else:
             st.session_state.failed = job.error
         st.rerun()
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.subheader(f"The agents are discussing {plain(job.company)}", width="content", anchor=False)
-        if st.button("Stop", icon=":material/stop:", key="stop", disabled=job.stop):
-            job.stop = True
-    status = st.status(plain("Stopping after this step…" if job.stop else job.steps[-1]))  # `with` would mark it done
-    status.markdown("\n".join(f"- {plain(s)}" for s in job.steps))
-    for turn in list(job.turns):
-        turn_view(*turn)
+    with st.container(key="band_live"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.subheader(f"The agents are discussing {plain(job.company)}", width="content", anchor=False)
+            if st.button("Stop", key="stop", disabled=job.stop):
+                job.stop = True
+        st.html('<p class="verdict">Arguing<i></i></p>')
+        status = st.status(plain("Stopping after this step…" if job.stop else job.steps[-1]))  # `with` would mark it done
+        status.markdown("\n".join(f"- {plain(s)}" for s in job.steps))
+    with st.container(key="live_turns"):
+        for n, turn in enumerate(list(job.turns)):
+            turn_view(n, *turn)
 
 
 # --------------------------------------------------------------------------- #
@@ -337,15 +351,17 @@ st.session_state.setdefault("job", None)
 if "open_next" in st.session_state:  # a widget's value can only be set before the widget is drawn
     st.session_state.briefing = st.session_state.pop("open_next")
 
-st.title("News war room", anchor=False)
-st.caption("An analyst, a critic and a judge argue about a stock using live news and prices, and code checks their "
-           "facts. For learning only: not investment advice, and it places no trades.")
+st.html(Path(__file__).resolve().parent / "style.css")
+with st.container(key="masthead", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+    st.title("News War Room", anchor=False, width="content")
+    st.caption("Three AI voices argue about a stock. Code checks their facts. For learning only: not investment "
+               "advice, and it places no trades.", width="content")
 
 job: Job | None = st.session_state.job
 models = ollama_models()
 if models is None:
     st.error("Start the Ollama app, then refresh this page. You can still read saved briefings.",
-             title="Ollama isn't running", icon=":material/power_off:")
+             title="Ollama isn't running")
 
 with st.sidebar:
     st.header("New debate", anchor=False)
@@ -368,7 +384,7 @@ with st.sidebar:
         options = models or [DEFAULT_MODEL]
         model = st.selectbox("Model", options, index=options.index(DEFAULT_MODEL) if DEFAULT_MODEL in options else 0,
                              key="model")
-    if st.button("Start debate", type="primary", icon=":material/play_arrow:", width="stretch", key="start",
+    if st.button("Start debate", type="primary", width="stretch", key="start",
                  disabled=bool(job) or not models or not (ticker and company)):
         st.session_state.job = Job(ticker, company, model, days, rounds, nse)
         st.session_state.pop("failed", None)
@@ -387,8 +403,10 @@ if job:
     live_view(job)
 else:
     if st.session_state.get("failed"):
-        st.error(plain(st.session_state.failed), title="The debate didn't finish", icon=":material/error:")
+        st.error(plain(st.session_state.failed), title="The debate didn't finish")
     if runs:
         briefing_view(st.session_state.briefing, runs[st.session_state.briefing])
     else:
-        st.info("Pick a stock on the left and press **Start debate**.", icon=":material/arrow_back:")
+        with st.container(key="band_live"):
+            st.html('<p class="verdict">Pick a stock<i></i></p>')
+            st.info("Choose one on the left and press **Start debate**. The analyst speaks first.")
