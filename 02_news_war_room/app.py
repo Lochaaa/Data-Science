@@ -21,6 +21,7 @@ from audit import CITE_RE, as_texts, audit_run, hard_issues
 from benchmark import STOCKS
 from data_sources import fetch_news, fetch_prices, nse_stocks, offline_news, offline_prices
 from llm import DEFAULT_MODEL, LLM, OLLAMA_URL
+from look import cited, news_rows, price_line, style
 from nse_mcp import nse_facts
 from stories import is_news, names_company
 from war_room import WarRoom, show
@@ -40,6 +41,7 @@ MISTAKES = {  # audit.py's kinds of issue, in plain words
     "wrong_trend": "AI mistake: this isn't true",
     "miscited": "AI mistake: real number, wrong source",
 }
+RECENT = 5  # past checks shown as tiles
 STANCES = ("bullish", "bearish", "neutral")  # each has its own colour in style.css
 FACT_NAMES = {
     "last_close": "Last close", "as_of": "Prices up to", "return_1d_pct": "1-day return", "return_5d_pct": "5-day return",
@@ -188,11 +190,6 @@ def stance(value) -> tuple[str, str]:
     return word.capitalize(), word if word in STANCES else "neutral"
 
 
-def stance_tag(value) -> None:
-    word, kind = stance(value)
-    st.html(f'<span class="tag {kind}">{html.escape(word)}</span>')
-
-
 def describe(evidence_id: str, headlines: dict, facts: dict) -> str:
     if evidence_id in headlines:
         h = headlines[evidence_id]
@@ -203,43 +200,64 @@ def describe(evidence_id: str, headlines: dict, facts: dict) -> str:
     return f"**{plain(evidence_id)}** is not in the evidence"
 
 
+def tag_for(run: dict | None):
+    """How to show an evidence ID in the text: (short label, full text on hover)."""
+    headlines, facts = (run["headlines"], run["facts"]) if run else ({}, {})
+
+    def describe(i: str) -> tuple[str, str]:
+        name = i.removeprefix("Q:")
+        if i in headlines:
+            return i, headlines[i]["title"]
+        label = FACT_NAMES.get(name, i).split(" (")[0]
+        return label, f"{label}: {show(name, facts[name])}" if name in facts else label
+    return describe
+
+
+def speech(parts: list[tuple[str, object]], run: dict | None) -> None:
+    """parts: ("lead", text), ("head", text) or ("list", texts)"""
+    describe, out = tag_for(run), []
+    for kind, content in parts:
+        if kind == "list":
+            items = "".join(f"<li>{cited(t, describe)}</li>" for t in as_texts(content))
+            out.append(f"<ul>{items}</ul>" if items else "")
+        elif content:
+            out.append(f'<p class="{kind}">{cited(content, describe)}</p>')
+    st.html(f'<div class="speech">{"".join(out)}</div>')
+
+
 def turn_view(number: int, role: str, content: dict, report: dict, run: dict | None = None) -> None:
-    """One speaker's turn: who on the left, what they said on the right. `run` adds the evidence behind the
-    citations once the run is saved."""
-    with st.container(key=f"turn_{number}"):
-        who, said = st.columns([1, 2.6], gap="large")
-    with who:
-        st.markdown(f"#### {SPEAKER[role]}")
-        position = {"analyst": "stance", "analyst_rebuttal": "revised_stance", "judge": "verdict"}.get(role)
-        if position:
-            stance_tag(content.get(position))
-        fixed = len(report["errors_in_draft"]) - len(hard_issues(report))
-        if fixed > 0:
-            st.caption(f"{fixed} {'error' if fixed == 1 else 'errors'} corrected after the fact check")
-    with said:
+    """One speaker's turn: the analyst on the left, the critic on the right, the judge across. `run` adds the
+    evidence behind the citations once the run is saved."""
+    side = {"critic": "critic", "judge": "judge"}.get(role, "analyst")
+    with st.container(key=f"turn_{side}_{number}"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.markdown(f"#### {SPEAKER[role]}", width="content")
+            position = {"analyst": "stance", "analyst_rebuttal": "revised_stance", "judge": "verdict"}.get(role)
+            if position:
+                word, kind = stance(content.get(position))
+                st.html(f'<span class="tag {kind}">{html.escape(word)}</span>', width="content")
         if role == "critic":
-            st.markdown(plain(content.get("strongest_counter_argument", "")))
-            bullets(content.get("objections"))
+            speech([("lead", content.get("strongest_counter_argument")), ("list", content.get("objections"))], run)
         elif role == "judge":
-            st.markdown(plain(content.get("summary", "")))
+            speech([("lead", content.get("summary"))], run)
         elif role == "analyst":
-            st.markdown(plain(content.get("thesis", "")))
-            bullets(content.get("key_points"))
+            speech([("lead", content.get("thesis")), ("list", content.get("key_points"))], run)
         else:
-            st.markdown(plain(content.get("revised_thesis", "")))
-            if as_texts(content.get("concessions")):
-                st.markdown("**Accepts**")
-                bullets(content["concessions"])
-            if as_texts(content.get("rebuttals")):
-                st.markdown("**Disputes**")
-                bullets(content["rebuttals"])
+            parts = [("lead", content.get("revised_thesis"))]
+            for head, key in (("Accepts", "concessions"), ("Disputes", "rebuttals")):
+                if as_texts(content.get(key)):
+                    parts += [("head", head), ("list", content[key])]
+            speech(parts, run)
         for issue in hard_issues(report):
             st.warning(plain(issue["detail"]), title=MISTAKES[issue["kind"]])
-        cited = list(dict.fromkeys(CITE_RE.findall(json.dumps(
+        corrected = len(report["errors_in_draft"]) - len(hard_issues(report))
+        if corrected > 0:
+            st.caption(f"{corrected} {'mistake' if corrected == 1 else 'mistakes'} corrected after the fact check")
+        sources = list(dict.fromkeys(CITE_RE.findall(json.dumps(
             {k: v for k, v in content.items() if k != "ignored_evidence"}, ensure_ascii=False))))
-        if run and cited:
-            with st.expander(f"Evidence cited ({len(cited)})"):
-                st.markdown("\n".join(f"- {describe(c, run['headlines'], run['facts'])}" for c in cited))
+        if run and sources:
+            with st.expander(f"Evidence cited ({len(sources)})"):
+                st.markdown("\n".join(f"- {describe(c, run['headlines'], run['facts'])}" for c in sources))
 
 
 def price_chart(run: dict) -> None:
@@ -279,7 +297,10 @@ def briefing_view(path: str, run: dict) -> None:
             model = "" if meta["model"] == "?" else f" · {plain(meta['model'])}"
             st.caption(f"{plain(meta['ticker'])} · {run['when']}{model} · {metrics['seconds']:.0f} s", width="content")
         st.html(f'<p class="verdict"><span class="unseen">Verdict: </span>{html.escape(word)}<i></i></p>')
-        st.markdown(plain(verdict.get("summary", "")))
+        words, line = st.columns([1.15, 1], gap="large", vertical_alignment="bottom")
+        words.markdown(plain(verdict.get("summary", "")))
+        if run.get("closes"):
+            line.html(price_line(run["closes"]))
 
     with st.container(key="figures_wrong" if left else "figures"), st.grid(4):
         day = facts.get("return_1d_pct")
@@ -307,18 +328,8 @@ def briefing_view(path: str, run: dict) -> None:
     with news:
         st.markdown(f"{metrics['headlines']} headlines: {metrics['not_news']} dropped as price or advert pages, "
                     f"the rest merged into **{metrics['stories']} stories**.")
-        st.dataframe(
-            pd.DataFrame([{"ID": k, "Headline": h["title"],
-                           "Link": h["link"] if str(h.get("link", "")).startswith("https://") else None,
-                           "Source": h.get("source", ""),
-                           "Sentiment": h.get("sentiment"), "Relevance": h.get("relevance", ""),
-                           "Similar reports": len(h.get("also", []))}
-                          for k, h in run["headlines"].items()]),
-            hide_index=True, height=520, alt="Headlines the agents used, with sentiment and relevance",
-            column_config={"ID": st.column_config.TextColumn(width=50),
-                           "Headline": st.column_config.TextColumn(width="large"),
-                           "Sentiment": st.column_config.NumberColumn(format="%+.1f"),
-                           "Link": st.column_config.LinkColumn(display_text="Open", width=60)})
+        st.caption("The number is how the model rated each story, from -1 (bad for the stock) to +1 (good).")
+        st.html(news_rows(run["headlines"]))
     with prices:
         price_chart(run)
         st.table({FACT_NAMES[k]: ("Yes" if v else "No") if isinstance(v, bool) else show(k, v)
@@ -378,44 +389,30 @@ st.session_state.setdefault("job", None)
 if "open_next" in st.session_state:  # a widget's value can only be set before the widget is drawn
     st.session_state.briefing = st.session_state.pop("open_next")
 
-st.html(Path(__file__).resolve().parent / "style.css")
-with st.container(key="masthead", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-    st.title("News War Room", anchor=False, width="content")
-    st.caption("Three AI voices argue about a stock. Code checks their facts. For learning only: not investment "
-               "advice, and it places no trades.", width="content")
-
+st.html(style((Path(__file__).resolve().parent / "style.css").read_text(encoding="utf-8")))
 job: Job | None = st.session_state.job
 models = ollama_models()
-if models is None:
-    st.error("Start the Ollama app, then refresh this page. You can still read saved briefings.",
-             title="Ollama isn't running")
+runs = saved_runs()
 
-picker = st.container(key="picker")
-
-with st.sidebar:
-    runs = saved_runs()
-    if runs and not job:
-        st.header("Saved briefings", anchor=False)
-        if st.session_state.get("briefing") not in runs:
-            st.session_state.briefing = next(iter(runs))
-        st.selectbox("Open", list(runs), key="briefing",
-                     format_func=lambda p: f"{runs[p]['when_short']} · {runs[p]['meta']['company']}")
-    st.header("Settings", anchor=False)
-    days = st.slider("Days of news", 1, 30, 7, key="days")
-    nse = st.toggle("Add NSE's own data", value=True, key="nse",
-                    help="For .NS stocks: comparison with the Nifty 50, market mood, dividends and splits.")
-    rounds = st.segmented_control("Debate rounds", [1, 2, 3], default=1, required=True, key="rounds")
-    options = models or [DEFAULT_MODEL]
-    model = st.selectbox("Model", options, index=options.index(DEFAULT_MODEL) if DEFAULT_MODEL in options else 0,
-                         key="model")
-
-if not job:
-    with picker:
+with st.container(key="hero"):
+    with st.container(key="masthead", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        st.title("News War Room", anchor=False, width="content")
+        with st.popover("Settings", icon=":material/tune:", width="content"):
+            days = st.slider("Days of news", 1, 30, 7, key="days")
+            nse = st.toggle("Add NSE's own data", value=True, key="nse",
+                            help="For .NS stocks: comparison with the Nifty 50, market mood, dividends and splits.")
+            rounds = st.segmented_control("Debate rounds", [1, 2, 3], default=1, required=True, key="rounds")
+            options = models or [DEFAULT_MODEL]
+            model = st.selectbox("Model", options, key="model",
+                                 index=options.index(DEFAULT_MODEL) if DEFAULT_MODEL in options else 0)
+    start = False
+    if not job:
+        st.html('<p class="ask">Check a stock<i></i></p>')
         names = stock_list()
         ticker = company = ""
         with st.container(key="ask", horizontal=True, vertical_alignment="bottom"):
             choice = st.selectbox("Which stock do you want to check?", [OTHER, DEMO, *names], index=None, key="stock",
-                                  placeholder="Type a company name or symbol, such as Tata Motors")
+                                  placeholder="Type a company name or symbol", label_visibility="collapsed")
             if choice == OTHER:
                 ticker = st.text_input("Yahoo ticker", placeholder="WIPRO.NS", key="ticker",
                                        help="NSE stocks end in .NS, BSE stocks in .BO, US stocks have no ending.").strip().upper()
@@ -426,11 +423,22 @@ if not job:
                 ticker, company = names[choice], choice.rsplit(" (", 1)[0]
             start = st.button("Check this stock", type="primary", key="start",
                               disabled=not models or not (ticker and company))
-        st.caption(f"Search {len(names):,} NSE stocks. The debate takes one to two minutes, and the result opens below.")
-    if start:
-        st.session_state.job = Job(ticker, company, model, days, rounds, nse)
-        st.session_state.pop("failed", None)
-        st.rerun()
+        st.caption(f"Three AI voices argue about it for a minute or two, and code checks their facts. {len(names):,} NSE stocks. "
+                   "For learning only: not investment advice, and it places no trades.")
+
+if models is None:
+    st.error("Start the Ollama app, then refresh this page. You can still read saved briefings.",
+             title="Ollama isn't running")
+if start:
+    st.session_state.job = Job(ticker, company, model, days, rounds, nse)
+    st.session_state.pop("failed", None)
+    st.rerun()
+
+
+def open_briefing(path: str) -> None:
+    st.session_state.briefing = path
+    st.session_state.pop("failed", None)
+
 
 if job:
     live_view(job)
@@ -438,8 +446,22 @@ else:
     if st.session_state.get("failed"):
         st.error(plain(st.session_state.failed), title="The debate didn't finish")
     if runs:
+        if st.session_state.get("briefing") not in runs:
+            st.session_state.briefing = next(iter(runs))
+        with st.container(key="recent", horizontal=True, vertical_alignment="center"):
+            latest = {}  # one tile per company, its newest check
+            for path, run in runs.items():
+                latest.setdefault(run["meta"]["company"], (path, run))
+            for n, (path, run) in enumerate(list(latest.values())[:RECENT]):
+                word, kind = stance(run["verdict"].get("verdict"))
+                now = "now" if path == st.session_state.briefing else "past"
+                st.button(f"**{plain(run['meta']['company'])}**  \n{word}, {run['when_short'][:6]}", key=f"tile_{kind}_{now}_{n}",
+                          on_click=open_briefing, args=(path,))
+            if len(runs) > min(len(latest), RECENT):
+                with st.popover(f"All {len(runs)}", width="content"):
+                    st.selectbox("Open a saved briefing", list(runs), key="briefing",
+                                 format_func=lambda p: f"{runs[p]['when_short']} · {runs[p]['meta']['company']}")
         briefing_view(st.session_state.briefing, runs[st.session_state.briefing])
     else:
-        with st.container(key="band_live"):
-            st.html('<p class="verdict">Pick a stock<i></i></p>')
-            st.info("Search for one above and press **Check this stock**. The analyst speaks first.")
+        with st.container(key="empty"):
+            st.info("Search for a company above and press **Check this stock**. The analyst speaks first.")

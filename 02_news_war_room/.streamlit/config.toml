@@ -10,19 +10,6 @@ baseFontSize = 17
 font = "Schibsted, Helvetica Neue, Arial, sans-serif"
 headingFont = "Schibsted, Helvetica Neue, Arial, sans-serif"
 
-[theme.sidebar]
-backgroundColor = "#f7b9a1"
-secondaryBackgroundColor = "#ffffff"
-borderColor = "#1b1013"
-
-[[theme.fontFaces]]
-family = "Schibsted"
-url = "app/static/schibsted.woff2"
-weight = "400 900"
-
-[server]
-enableStaticServing = true
-
 [client]
 toolbarMode = "minimal"
 

@@ -12,6 +12,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import llm  # noqa: E402
 import war_room  # noqa: E402
+from look import cited  # noqa: E402
 from data_sources import offline_news, offline_prices  # noqa: E402
 from test_war_room import responder  # noqa: E402
 
@@ -88,6 +89,24 @@ def test_no_real_news_stops_the_debate(app, monkeypatch):
     app.button(key="start").click().run()
     finish(app)
     assert any("No real news" in e.value for e in app.error)
+
+
+def test_citations_become_readable_tags():
+    describe = {"N8": ("N8", 'Tax "order"'), "Q:rsi_14": ("RSI", "RSI: 41.8")}.get
+    assert cited("Tax <b> [N8, Q:rsi_14].", describe) == (
+        'Tax &lt;b&gt; <abbr class="cite" title="Tax &quot;order&quot;">N8</abbr> <abbr class="cite" title="RSI: 41.8">RSI</abbr>.')
+    assert cited("30 (up) [sic]", describe) == "30 (up) [sic]"
+
+
+def test_past_check_opens_from_its_tile(app):
+    for name in ("Acme", "Zenith"):
+        war_room.WarRoom(llm.ScriptedLLM(responder=responder), name, name.upper() + ".NS", out_dir=str(app.out),
+                         on_step=lambda text: None).run(offline_news(), offline_prices())
+    app.run()
+    shown = app.subheader[0].value
+    other = next(b for b in app.button if b.key.startswith("tile_") and "_past_" in b.key)
+    other.click().run()
+    assert not app.exception and app.subheader[0].value != shown
 
 
 def test_other_stock_needs_a_ticker_and_a_name(app):
