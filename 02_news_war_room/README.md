@@ -28,7 +28,7 @@ listed in the briefing.
 
 In the browser: type a company name in the search box at the top (about 3,600 NSE stocks, or enter another Yahoo ticker)
 and press **Check this stock**. Watch the agents argue live, then read the verdict, the headlines, the price chart and
-the fact check. Earlier briefings can be reopened from the left. Start the Ollama app first.
+the fact check. Earlier briefings can be reopened from the tiles under the search box. Start the Ollama app first.
 
 ```powershell
 pip install -r requirements.txt
@@ -96,7 +96,7 @@ earlier, no longer made the claim.
 
 ![News sentiment for 16 stocks before and after repeated stories are merged](results/sentiment.png)
 
-Tests: 29 pass. They use a scripted fake model, so they check the plumbing, the web page and the audit rules, not
+Tests: 31 pass. They use a scripted fake model, so they check the plumbing, the web page and the audit rules, not
 the model. The web page was also tried by hand with the real `qwen2.5:14b` on Reliance, Bajaj Finance and a small SME stock.
 
 ### Did the NSE facts help?
