@@ -18,8 +18,9 @@ import streamlit as st
 
 from audit import CITE_RE, as_texts, hard_issues
 from benchmark import STOCKS
-from data_sources import fetch_news, fetch_prices, offline_news, offline_prices
+from data_sources import fetch_news, fetch_prices, nse_stocks, offline_news, offline_prices
 from llm import DEFAULT_MODEL, LLM, OLLAMA_URL
+from nse_mcp import nse_facts
 from war_room import WarRoom, show
 
 BRIEFINGS = Path(__file__).resolve().parent / "briefings"
@@ -39,6 +40,10 @@ FACT_NAMES = {
     "sma_200": "200-day average price", "drawdown_from_1y_high_pct": "Below 1-year high",
     "volume_5d_vs_60d_avg": "Volume, last 5 days vs 60-day average", "above_sma_50": "Above 50-day average",
     "above_sma_200": "Above 200-day average", "golden_cross": "50-day average above 200-day (golden cross)",
+    "vs_nifty50_1m": "Compared with Nifty 50, 1 month", "vs_nifty50_6m": "Compared with Nifty 50, 6 months",
+    "nifty50_return_1d_pct": "Nifty 50, 1-day return", "beta_6m": "Beta to Nifty 50, 6 months",
+    "nse_stocks_up_today_pct": "NSE stocks that rose that day", "india_vix": "India VIX (expected market swings)",
+    "corporate_actions_1y": "Dividends, splits and bonuses, last year",
     "news_weighted_sentiment": "News sentiment", "news_positive": "Positive stories", "news_negative": "Negative stories",
 }
 
@@ -53,8 +58,9 @@ class Stopped(Exception):
 class Job:
     """One debate running in a thread. The page only reads from it; the thread never touches Streamlit."""
 
-    def __init__(self, ticker: str, company: str, model: str, days: int, rounds: int):
+    def __init__(self, ticker: str, company: str, model: str, days: int, rounds: int, nse: bool):
         self.ticker, self.company, self.model, self.days, self.rounds = ticker, company, model, days, rounds
+        self.nse = nse
         self.steps: list[str] = ["Fetching headlines and prices…"]
         self.turns: list[tuple[str, dict, dict]] = []
         self.path: Path | None = None
@@ -71,15 +77,19 @@ class Job:
     def _run(self) -> None:
         try:
             if self.ticker == "ASHOKA.DEMO":
-                headlines, prices = offline_news(), offline_prices()
+                headlines, prices, extra = offline_news(), offline_prices(), {}
             else:
                 headlines, prices = fetch_news(self.company, days=self.days), fetch_prices(self.ticker)
+                if len(headlines) < 3 and self.days < 30:
+                    self._step("Little news, so looking back 30 days…")
+                    headlines = fetch_news(self.company, days=30)
                 if not headlines:
-                    raise RuntimeError(f"No headlines for “{self.company}” in the last {self.days} days. "
-                                       "Try another name or more days.")
+                    raise RuntimeError(f"No headlines for “{self.company}” in the last 30 days, "
+                                       "so there is nothing to debate. Small companies often have no news.")
+                extra = nse_facts(self.ticker, on_step=self._step) if self.nse else {}
             room = WarRoom(LLM(self.model), self.company, self.ticker, rounds=self.rounds, out_dir=str(BRIEFINGS),
                            on_step=self._step, on_turn=lambda *turn: self.turns.append(turn))
-            self.path = room.run(headlines, prices).with_suffix(".json")
+            self.path = room.run(headlines, prices, extra).with_suffix(".json")
         except Stopped:
             self.error = "Stopped. Nothing was saved."
         except requests.RequestException as e:
@@ -88,6 +98,14 @@ class Job:
             self.error = str(e) or e.__class__.__name__
         finally:
             self.done = True
+
+
+@st.cache_data(ttl=86400, show_spinner="Loading the list of NSE stocks…")
+def stock_list() -> dict[str, str]:
+    """{label in the picker: ticker}: the well-known ones first, then every other NSE stock by name."""
+    rest = sorted(((name, t) for t, name in nse_stocks().items() if t not in STOCKS), key=lambda x: x[0].lower())
+    known = sorted((name, t) for t, name in STOCKS.items())
+    return {f"{name} ({t.removesuffix('.NS')})": t for name, t in known + rest}
 
 
 @st.cache_data(ttl=20, show_spinner=False)
@@ -229,9 +247,10 @@ def briefing_view(path: str, run: dict) -> None:
     st.markdown(plain(verdict.get("summary", "")))
 
     with st.grid(4):
-        st.metric("Last close", f"{facts['last_close']:,.2f}", f"{facts['return_1d_pct']:+.2f}% in 1 day",
+        day = facts.get("return_1d_pct")
+        st.metric("Last close", f"{facts['last_close']:,.2f}", None if day is None else f"{day:+.2f}% in 1 day",
                   border=True, height="stretch")
-        st.metric("20-day return", f"{facts['return_20d_pct']:+.2f}%", border=True, height="stretch")
+        st.metric("20-day return", show("return_20d_pct", facts["return_20d_pct"]) if "return_20d_pct" in facts else "Too new", border=True, height="stretch")
         st.metric("News sentiment", f"{sent['weighted_sentiment']:+.2f}", border=True, height="stretch",
                   help="From -1 (very negative) to +1 (very positive). Repeated stories are merged.")
         st.metric("Fact-check errors left", len(left), border=True, height="stretch",
@@ -266,7 +285,10 @@ def briefing_view(path: str, run: dict) -> None:
         price_chart(run)
         st.table({FACT_NAMES[k]: ("Yes" if v else "No") if isinstance(v, bool) else show(k, v)
                   for k, v in facts.items() if k in FACT_NAMES and not k.startswith("news_") and v is not None},
-                 border="horizontal", width="content", alt="Price facts the agents could cite")
+                 border="horizontal", width="content", alt="Price and market facts the agents could cite")
+        if "vs_nifty50_6m" in facts or "india_vix" in facts:
+            st.caption("Prices are from Yahoo Finance, or NSE for small (SME) stocks. The Nifty 50, market and dividend rows are from NSE, for personal, "
+                       "non-commercial use.")
     with check:
         st.markdown("Plain code, not a model, checks that every cited source exists and that numbers and "
                     "moving-average claims match it. It can't judge whether the reasoning makes sense.")
@@ -327,9 +349,9 @@ if models is None:
 
 with st.sidebar:
     st.header("New debate", anchor=False)
-    names = {name: ticker for ticker, name in STOCKS.items()}
-    choice = st.selectbox("Stock", [*sorted(names), OTHER, DEMO], index=sorted(names).index("Reliance Industries"),
-                          key="stock")
+    names = stock_list()
+    choice = st.selectbox("Stock", [OTHER, DEMO, *names], index=2 + list(names.values()).index("RELIANCE.NS"), key="stock",
+                          help=f"Click and type a name or symbol to search {len(names):,} NSE stocks.")
     if choice == OTHER:
         ticker = st.text_input("Yahoo ticker", placeholder="WIPRO.NS", key="ticker",
                                help="NSE stocks end in .NS, BSE stocks in .BO, US stocks have no ending.").strip().upper()
@@ -337,16 +359,18 @@ with st.sidebar:
     elif choice == DEMO:
         ticker, company = "ASHOKA.DEMO", "Ashoka Motors (fictional)"
     else:
-        ticker, company = names[choice], choice
+        ticker, company = names[choice], choice.rsplit(" (", 1)[0]
     with st.expander("Settings"):
         days = st.slider("Days of news", 1, 30, 7, key="days")
+        nse = st.toggle("Add NSE's own data", value=True, key="nse",
+                        help="For .NS stocks: comparison with the Nifty 50, market mood, dividends and splits.")
         rounds = st.segmented_control("Debate rounds", [1, 2, 3], default=1, required=True, key="rounds")
         options = models or [DEFAULT_MODEL]
         model = st.selectbox("Model", options, index=options.index(DEFAULT_MODEL) if DEFAULT_MODEL in options else 0,
                              key="model")
     if st.button("Start debate", type="primary", icon=":material/play_arrow:", width="stretch", key="start",
                  disabled=bool(job) or not models or not (ticker and company)):
-        st.session_state.job = Job(ticker, company, model, days, rounds)
+        st.session_state.job = Job(ticker, company, model, days, rounds, nse)
         st.session_state.pop("failed", None)
         st.rerun()
     st.caption("Takes one to two minutes with qwen2.5:14b.")

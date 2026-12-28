@@ -3,7 +3,8 @@
 Six agents argue about a stock so you don't have to trust a single model's take:
 
   Scout     -> pulls recent headlines            (code, no LLM)
-  Quant     -> computes price/technical facts     (code, no LLM)
+  Quant     -> computes price/technical facts, and for NSE stocks
+               adds market facts from NSE         (code, no LLM)
   Sentiment -> scores every headline              (LLM, batched)
   Analyst   -> writes a thesis citing evidence    (LLM)
   Critic    -> attacks the thesis                 (LLM)
@@ -32,6 +33,7 @@ from pathlib import Path
 from audit import Auditor, as_texts, audit_turn, hard_issues
 from data_sources import fetch_news, fetch_prices, offline_news, offline_prices
 from llm import LLM
+from nse_mcp import nse_facts
 from quant import price_facts
 from stories import is_news, merge_stories
 
@@ -43,7 +45,7 @@ STANCES = ("bullish", "bearish", "neutral")
 def show(name: str, value) -> str:
     """Facts with their unit. Without the % sign the model read return_1d_pct = 0.13 as 13%."""
     if name.endswith("_pct") and isinstance(value, (int, float)):
-        return f"{value:.2f}%" if "volatility" in name else f"{value:+.2f}%"
+        return f"{value:.2f}%" if "volatility" in name or "stocks_up" in name else f"{value:+.2f}%"
     return str(value)
 
 
@@ -56,7 +58,7 @@ class Evidence:
         self.facts = {f"Q:{k}": v for k, v in facts.items()}
 
     def render(self, with_sentiment: bool = True) -> str:
-        lines = ["PRICE FACTS (computed, exact):"]
+        lines = ["PRICE AND MARKET FACTS (computed, exact):"]
         lines += [f"  {k} = {show(k, v)}" for k, v in self.facts.items()]
         lines.append("\nHEADLINES:")
         for k, h in self.headlines.items():
@@ -242,12 +244,12 @@ class WarRoom:
             self.on_turn(role, content, report)
         return content, report
 
-    def run(self, headlines: list[dict], prices) -> Path:
+    def run(self, headlines: list[dict], prices, extra_facts: dict | None = None) -> Path:
         started = time.time()
         news = [h for h in headlines if is_news(h["title"])]
         stories = merge_stories(news, self.company)
         self.on_step(f"Scout: {len(headlines)} headlines -> {len(stories)} stories | Quant: {len(prices)} trading days")
-        facts = price_facts(prices)
+        facts = price_facts(prices) | (extra_facts or {})
         ev = Evidence(stories, facts)
 
         sent = self.sentiment.run(ev, on_step=self.on_step)
@@ -306,7 +308,7 @@ class WarRoom:
               f"## Verdict: **{str(verdict.get('verdict', '?')).upper()}** "
               f"(confidence {verdict.get('confidence', '?')})", "", verdict.get("summary", ""), "",
               "**What would change the committee's mind:**", bullets(verdict.get("what_would_change_my_mind", [])), "",
-              "## Price facts", "", "| Metric | Value |", "|---|---|"]
+              "## Price and market facts", "", "| Metric | Value |", "|---|---|"]
         md += [f"| {k} | {show(k, v)} |" for k, v in facts.items()]
         md += ["", f"## News sentiment: {sent.get('weighted_sentiment', 0):+.2f} (weighted)",
                f"{sent.get('positive', 0)} positive · {sent.get('negative', 0)} negative · "
@@ -364,21 +366,23 @@ def main():
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--rounds", type=int, default=1, help="critic/rebuttal rounds")
     ap.add_argument("--model", default=None)
+    ap.add_argument("--no-nse", action="store_true", help="skip NSE's own data (only used for .NS tickers)")
     ap.add_argument("--offline", action="store_true", help="use bundled fictional data, no internet")
     args = ap.parse_args()
 
     llm = LLM(args.model)
     if args.offline:
         company, ticker = "Ashoka Motors (fictional)", "ASHOKA.DEMO"
-        headlines, prices = offline_news(), offline_prices()
+        headlines, prices, extra = offline_news(), offline_prices(), {}
     else:
         ticker = args.ticker
         company = args.query or ticker.split(".")[0]
         headlines = fetch_news(company, days=args.days)
         prices = fetch_prices(ticker)
+        extra = {} if args.no_nse else nse_facts(ticker)
         if not headlines:
             raise SystemExit(f"No headlines for {company!r} in the last {args.days} days. Try --query.")
-    path = WarRoom(llm, company, ticker, rounds=args.rounds).run(headlines, prices)
+    path = WarRoom(llm, company, ticker, rounds=args.rounds).run(headlines, prices, extra)
     print(f"\nBriefing: {path}")
 
 

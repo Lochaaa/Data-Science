@@ -1,6 +1,7 @@
 """Offline end-to-end test with a fake LLM that answers by role."""
 import json
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,6 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 from data_sources import offline_news, offline_prices  # noqa: E402
 from llm import ScriptedLLM  # noqa: E402
+from nse_mcp import NSEError, nse_facts, nse_prices  # noqa: E402
 from quant import price_facts  # noqa: E402
 from audit import Auditor, hard_issues, numbers  # noqa: E402
 from stories import is_news, merge_stories  # noqa: E402
@@ -162,3 +164,76 @@ def test_full_offline_run(tmp_path):
     assert data["metrics"]["analyst_changed_stance"] is True
     assert all("sentiment" in h for h in data["headlines"].values())
     assert set(Evidence(offline_news(), {}).headlines) >= {"N1", "N16"}
+
+
+# --- NSE's MCP server, faked: answers in its format, with made-up numbers ---
+class FakeNSE:
+    def tool(self, name, **arguments):
+        if name == "get_stock_vs_index":
+            return {"stock": {"return_pct": -6.00}, "index": {"return_pct": 4.00}, "outperformance_pct_points": -10.0, "beta": 1.1}
+        if name == "get_corporate_actions":
+            return {"actions": [{"exDate": "2026-06-05", "purpose": "Dividend - Rs 3 Per Share"}]}
+        raise NSEError("get_market_mood failed")
+
+
+def test_nse_facts_survive_one_failing_tool_and_skip_other_exchanges():
+    steps = []
+    facts = nse_facts("RELIANCE.NS", on_step=steps.append, client=FakeNSE())
+    assert "so the stock is behind: -10.00 percentage points" in facts["vs_nifty50_6m"] and "india_vix" not in facts
+    assert facts["corporate_actions_1y"] == "Dividend - Rs 3 Per Share (ex-date 05 Jun 2026)"
+    assert "no market mood" in steps[0]
+    assert nse_facts("AAPL", client=FakeNSE()) == {}
+
+
+def test_audit_understands_nse_facts():
+    facts = {f"Q:{k}": v for k, v in nse_facts("RELIANCE.NS", on_step=lambda t: None, client=FakeNSE()).items()}
+
+    def found(text):
+        return [i["kind"] for i in Auditor({}, facts, "Reliance").check(text)]
+    assert found("It lagged the Nifty 50 by 10.0 percentage points over 6 months [Q:vs_nifty50_6m]") == []
+    assert found("It beat the Nifty 50 by 10.0 percentage points [Q:vs_nifty50_6m]") == ["lost_sign"]
+    assert found("It lost 6.00% while the Nifty 50 gained 4.00% [Q:vs_nifty50_6m]") == []
+    assert found("It paid a dividend of Rs 3 on 2026-06-05 [Q:corporate_actions_1y]") == []
+    assert found("It paid a dividend of Rs 9 [Q:corporate_actions_1y]") == ["wrong_number"]
+
+
+def test_newly_listed_stock_gets_only_the_facts_it_has():
+    facts = price_facts(offline_prices().tail(10))
+    assert "return_5d_pct" in facts
+    assert not {"return_20d_pct", "sma_50", "above_sma_50", "sma_200"} & set(facts)
+    assert all(v == v for v in facts.values())
+
+
+def test_nse_prices_are_adjusted_for_splits():
+    today = date.today()
+    days = [str(today - timedelta(days=d)) for d in (3, 2, 1)]
+
+    class Split:
+        def tool(self, name, **arguments):
+            if name == "get_corporate_actions":
+                return {"actions": [{"exDate": days[1], "adjustmentFactor": 0.2}]}
+            return {"data": [dict(date=d, open=c, high=c, low=c, close=c, volume=v)
+                             for d, c, v in zip(days, (500, 101, 102), (10, 50, 50))]}
+    prices = nse_prices("ABC-SM.NS", client=Split())
+    assert list(prices["Close"]) == [100, 101, 102] and list(prices["Volume"]) == [50, 50, 50]
+
+
+def test_audit_checks_who_beat_the_index():
+    """Sentences qwen2.5:14b wrote about real stocks, with the numbers changed."""
+    def found(month, half_year, text):
+        facts = {f"Q:vs_nifty50_{p}": f"the stock returned {s:+.2f}%, the Nifty 50 returned {n:+.2f}%, so the stock is "
+                                      f"{'ahead' if s > n else 'behind'}: {s - n:+.2f} percentage points"
+                 for p, (s, n) in (("1m", month), ("6m", half_year))}
+        return [i["kind"] for i in Auditor({}, facts, "Acme").check(text)]
+    hdfc, sbi, infy = ((0.10, -1.20), (8.00, 6.00)), ((-2.00, -1.20), (5.80, 6.00)), ((-5.00, -1.20), (5.50, 6.00))
+    assert found(*hdfc, "The stock has underperformed the Nifty 50 over the past month, with a return of +0.10% compared "
+                        "to the Nifty 50's -1.20% [Q:vs_nifty50_1m].") == ["wrong_trend"]
+    assert found(*sbi, "The stock has outperformed the Nifty 50 over the past six months, returning +5.80% compared to "
+                       "the Nifty 50's +6.00% [Q:vs_nifty50_6m].") == ["wrong_trend"]
+    assert found(*infy, "The thesis mentions the stock's underperformance relative to the Nifty 50 over the past month "
+                        "[Q:vs_nifty50_1m], but it fails to account for the positive performance relative to the Nifty 50 "
+                        "over the past six months [Q:vs_nifty50_6m], where the stock outperformed by 0.50 percentage "
+                        "points.") == ["wrong_trend"]
+    assert found(*hdfc, "While the stock has outperformed the Nifty 50 over the past six months, the recent "
+                        "underperformance and technical glitches have raised concerns.") == []
+    assert found(*sbi, "It would need to outperform the Nifty 50 over the past month [Q:vs_nifty50_1m]") == []

@@ -28,6 +28,7 @@ def app(tmp_path, monkeypatch):
         def raise_for_status(self): pass
         def json(self): return {"models": [{"name": "qwen2.5:14b"}]}
     monkeypatch.setattr("requests.get", lambda *a, **k: Reply())
+    monkeypatch.setattr("data_sources.nse_stocks", lambda: {"TCS.NS": "Tata Consultancy", "TINY-SM.NS": "Tiny Co"})
     monkeypatch.setattr(llm, "LLM", lambda model=None: llm.ScriptedLLM(responder=responder))
     at = st_testing.AppTest.from_file(str(script), default_timeout=30)
     at.out = tmp_path / "out"
@@ -70,3 +71,10 @@ def test_other_stock_needs_a_ticker_and_a_name(app):
     app.run()
     app.selectbox(key="stock").select("Another stock…").run()
     assert app.button(key="start").disabled
+
+
+def test_any_nse_stock_can_be_picked(app):
+    app.run()
+    assert "Tiny Co (TINY-SM)" in app.selectbox(key="stock").options
+    app.selectbox(key="stock").select("Tiny Co (TINY-SM)").run()
+    assert not app.exception and not app.button(key="start").disabled

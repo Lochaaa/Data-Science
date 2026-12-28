@@ -48,7 +48,7 @@ def snapshot():
         print(f"{ticker}: {len(news)} headlines, {len(prices)} days to {prices.index[-1].date()}")
 
 
-def run(code: Path, out: Path, model: str | None, only: list[str]):
+def run(code: Path, out: Path, model: str | None, only: list[str], nse: bool = False):
     sys.path.insert(0, str(code.resolve()))
     import pandas as pd
     from llm import LLM
@@ -59,7 +59,11 @@ def run(code: Path, out: Path, model: str | None, only: list[str]):
         d = json.loads(f.read_text(encoding="utf-8"))
         prices = pd.read_json(io.StringIO(d["prices"]))
         start = time.time()
-        path = WarRoom(LLM(model), d["company"], d["ticker"], out_dir=str(out)).run(d["headlines"], prices)
+        extra = ()
+        if nse:  # not part of the snapshot: use it on the day the snapshot was taken
+            from nse_mcp import nse_facts
+            extra = (nse_facts(d["ticker"]),)
+        path = WarRoom(LLM(model), d["company"], d["ticker"], out_dir=str(out)).run(d["headlines"], prices, *extra)
         js = path.with_suffix(".json")
         result = json.loads(js.read_text(encoding="utf-8"))
         result["seconds"] = round(time.time() - start, 1)
@@ -150,6 +154,7 @@ def main():
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--model", default=None)
     r.add_argument("--only", nargs="*", default=[], help="tickers to run (default: all)")
+    r.add_argument("--nse", action="store_true", help="add NSE facts (fetched now, so run it on the snapshot day)")
     s = sub.add_parser("score")
     s.add_argument("folders", type=Path, nargs="+")
     c = sub.add_parser("chart")
@@ -164,7 +169,7 @@ def main():
     elif args.cmd == "chart":
         chart(args.out, args.before, args.after)
     else:
-        run(args.code, args.out, args.model, args.only)
+        run(args.code, args.out, args.model, args.only, args.nse)
 
 
 if __name__ == "__main__":

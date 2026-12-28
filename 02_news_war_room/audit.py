@@ -7,7 +7,8 @@ old audit passed it. Here every number is compared with the evidence, in plain c
 Kinds of issue:
   invalid_id     the cited ID is not on the evidence board
   wrong_number   the number matches nothing on the board
-  wrong_trend    says the price is above/below a moving average, or claims a golden cross, when it is not so
+  wrong_trend    says the price is above/below a moving average, or claims a golden cross, when it is not so;
+                 or says it beat/trailed the Nifty 50 when it did the opposite
   miscited       the number is on the board, but not in the evidence this point cites
   lost_sign      a negative figure is written as if it were positive
   off_topic      the cited headline shares no word with the point (a hint, not proof)
@@ -29,10 +30,11 @@ NOT_A_CLAIM = re.compile(
     rf"\b\d+(?:(?:\s*(?:-|to|and|or|,)\s*)+\d+)*[\s-]*(?:trading[\s-])?(?:day|week|month|year|session|hour|minute)s?\b"
     rf"|(?<![\d.,])\d+[dwy]\b"  # 5d, 1y
     rf"|\b\d{{1,2}}\s+(?:{MONTHS})\b|\b(?:{MONTHS})\s+\d{{1,2}}\b(?![.%])"
+    rf"|\b\d{{4}}-\d\d-\d\d\b|\bNifty\s?(?:Next\s?)?\d+\b"
     rf"|\bFY\s?'?\d+|\b(?:19|20)\d\d\b(?!\s*%)|\bH-?1B\b|\bRSI\s*\(?14\)?", re.I)
 NUM_RE = re.compile(r"(?<![\w.])([-+−–]?)\s?(?:₹|\$|€|Rs\.?\s?)?(\d[\d,]*(?:\.\d+)?)(\s*(?:%|per\s?cent\b|pc\b|pct\b))?(?![\w]*_)", re.I)
 DOWN = re.compile(r"fall|fell|drop|declin|down|loss|lost|losing|negative|below|drawdown|underperform|lower|slid|slump"
-                  r"|weak|bearish|correct|decreas|plung|pullback|off its|from its (?:1-year |52-week )?(?:high|peak)", re.I)
+                  r"|weak|bearish|correct|decreas|lag|trail|behind|plung|pullback|off its|from its (?:1-year |52-week )?(?:high|peak)", re.I)
 
 # "below both its 50-day and 200-day moving averages": which side, then which averages.
 SIDE = re.compile(r"\b(above|below)\b((?:(?!\babove\b|\bbelow\b)[^.;]){0,70}?(?:moving averages?|\bSMAs?\b|\bDMAs?\b))", re.I)
@@ -56,6 +58,32 @@ def trend_claims(text: str) -> list[tuple[str, bool, str]]:
     return out
 
 
+PERFORM = re.compile(r"\b(out|under)-?perform\w*", re.I)
+PERIODS = {"Q:vs_nifty50_1m": r"(?:past|last|1|one|a)[\s-]month\b|\b20[\s-](?:trading[\s-])?days?\b",
+           "Q:vs_nifty50_6m": r"\b(?:six|6)[\s-]months?\b"}
+
+
+def index_claims(text: str) -> list[tuple[str, bool, str]]:
+    """(fact name, claims to be ahead, wording) for "it outperformed the Nifty 50 over the past month" and the like."""
+    out = []
+    for sentence in re.split(r"(?<=[.;])\s", CITE_RE.sub(" ", text)):
+        verbs = list(PERFORM.finditer(sentence))
+        if not re.search(r"nifty 50|\bindex\b|broader market", sentence, re.I) or re.search(r"incorrect|wrong", sentence, re.I):
+            continue
+        for i, m in enumerate(verbs):
+            if HYPOTHETICAL.search(sentence[: m.start()]):
+                continue
+            stop = verbs[i + 1].start() if i + 1 < len(verbs) else len(sentence)
+            after = re.split(r",|\bbut\b|\bwhile\b|\bdespite\b", sentence[m.end(): stop])[0]
+            named = [f for f, p in PERIODS.items() if re.search(p, after, re.I)]
+            if not named and m.group(0).lower().endswith("ed"):  # "over the past six months, where the stock outperformed": the last period before it
+                start = verbs[i - 1].end() if i else 0
+                before = [(x.end(), f) for f, p in PERIODS.items() for x in re.finditer(p, sentence[start: m.start()], re.I)]
+                named = [max(before)[1]] if before else []
+            out += [(f, m.group(1).lower() == "out", sentence[m.start(): m.end()] + after) for f in named]
+    return out
+
+
 RSI_LEVELS = {20, 30, 40, 50, 60, 70, 80}  # textbook bands ("above the neutral 50"), not data about this stock
 
 
@@ -71,6 +99,11 @@ def numbers(text: str) -> list[tuple[str, float, int, bool]]:
 
 
 def _fact_numbers(name: str, value) -> list[tuple[float, bool]]:
+    if name == "Q:corporate_actions_1y":  # text such as "Dividend - Rs 6 Per Share (ex-date 05 Jun 2026)"
+        return [(v, pct) for _, v, _, pct in numbers(str(value))]
+    if name.startswith("Q:vs_nifty50_"):  # two returns, then the gap: "12.2 points" and "12.2%" are both used for it
+        found = [(-v if sign == "-" else v, pct) for sign, v, _, pct in numbers(str(value))]
+        return found + [(v, True) for v, pct in found if not pct]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return []
     if name.endswith("_pct"):
@@ -101,6 +134,7 @@ class Auditor:
         self.pools = {k: _fact_numbers(k, v) for k, v in facts.items()}
         self.pools |= {k: _headline_numbers(h) for k, h in headlines.items()}
         self.board = [n for pool in self.pools.values() for n in pool]
+        self.gaps = {v for k in facts if k.startswith("Q:vs_nifty50_") for v, pct in self.pools[k] if not pct}
         # The agents also see the aggregate sentiment, so quoting it is fair.
         self.shared = [(v, False) for v in (sentiment or {}).values() if isinstance(v, (int, float))]
         self.shared += [(h["sentiment"], False) for h in headlines.values() if "sentiment" in h]
@@ -124,11 +158,15 @@ class Auditor:
                 elif cited:
                     issues.append({"kind": "miscited", "detail": f"{shown} is not in the evidence this point cites"})
                 source = elsewhere
-            if source is not None and source < 0 and pct and sign != "-" and not DOWN.search(text):
-                issues.append({"kind": "lost_sign", "detail": f"{shown} is really {source:.2f}%"})
+            if source is not None and source < 0 and (pct or source in self.gaps) and sign != "-" and not DOWN.search(text):
+                issues.append({"kind": "lost_sign", "detail": f"{shown} is really {source:.2f}{'%' if pct else ''}"})
         for name, claimed, wording in trend_claims(text):
             if name in self.facts and self.facts[name] is not None and bool(self.facts[name]) != claimed:
                 issues.append({"kind": "wrong_trend", "detail": f"\"{wording}\" is false: {name} = {self.facts[name]}"})
+        for name, ahead, wording in index_claims(text):
+            gap = next((v for v, pct in self.pools.get(name, []) if not pct), 0)
+            if gap and (gap > 0) != ahead:
+                issues.append({"kind": "wrong_trend", "detail": f"\"{wording.strip()}\" is false: {self.facts[name]}"})
         words = content_words(CITE_RE.sub(" ", text), self.ignore)
         for c in cited:
             if c in self.headlines:

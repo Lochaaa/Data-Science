@@ -5,7 +5,7 @@ Six agents analyse a stock together, and argue:
 | Agent | Type | Job |
 |---|---|---|
 | Scout | code | Pulls recent headlines from Google News RSS, drops price-quote and used-car pages, merges repeated stories |
-| Quant | code | Returns, volatility, RSI, moving averages, drawdown, volume spikes (Yahoo Finance) |
+| Quant | code | Returns, volatility, RSI, moving averages, drawdown, volume spikes (Yahoo Finance). For NSE stocks also market facts from [NSE's MCP server](nse_mcp.py) |
 | Sentiment | LLM | Scores every headline −1…+1 with relevance; relevance-weighted aggregate |
 | Analyst | LLM | Writes a thesis; every point must cite evidence IDs (`N3`, `Q:rsi_14`) |
 | Critic | LLM | Attacks the thesis: cherry-picking, ignored evidence, invented facts |
@@ -16,6 +16,7 @@ An **evidence audit** ([audit.py](audit.py), plain code, no LLM) checks what eac
 - Does every cited ID exist?
 - Does every number match the evidence cited for it, at the precision it was written with?
 - Is the price really above or below the moving average the speaker names? Is there really a golden cross?
+- Did the stock really beat, or trail, the Nifty 50 over the period the speaker names?
 
 A speaker whose turn fails is shown its errors and gets one chance to correct them. Whatever is still wrong is
 listed in the briefing.
@@ -24,7 +25,7 @@ listed in the briefing.
 
 ## Run
 
-In the browser: pick a stock, watch the agents argue live, then read the verdict, the headlines, the price chart
+In the browser: pick any of about 3,600 NSE stocks (type part of the name) or enter another Yahoo ticker, watch the agents argue live, then read the verdict, the headlines, the price chart
 and the fact check. Earlier briefings can be reopened. Start the Ollama app first.
 
 ```powershell
@@ -44,6 +45,26 @@ python war_room.py --ticker INFY.NS --days 14 --model qwen2.5:7b
 ```
 
 Output goes to `briefings/<TICKER>_<time>.md` (readable briefing) plus `.json` (everything, for analysis).
+
+## NSE's own data, over MCP
+
+The National Stock Exchange runs a free [MCP server](https://www.nseindia.com/nse-mcp): no account, no key.
+[nse_mcp.py](nse_mcp.py) calls it with plain `requests`. The code chooses the tools, not the model, so every run gets
+the same facts and the audit can check them:
+
+| Fact | Why it helps |
+|---|---|
+| Return against the Nifty 50 over 1 and 6 months, and beta | Separates "the stock fell" from "everything fell" |
+| Nifty 50 day change, share of stocks that rose, India VIX | The market's mood that day |
+| Dividends, splits and bonuses in the last year | Explains price jumps that are not news |
+| One year of prices for small (SME) stocks | Yahoo only keeps their last day |
+
+Other prices still come from Yahoo, because NSE's history is not adjusted for splits. For the SME stocks
+`nse_mcp.py` does that adjustment itself; on two large stocks the result was within 0.5% of Yahoo's on every day of
+the year. If NSE can't be reached, the debate runs without these facts. `--no-nse` turns them off.
+
+NSE offers this for information, not for commercial use or redistribution, so its numbers are not in this repo and
+briefings stay on your PC. The list of stocks and their names comes from Yahoo.
 
 ## Results so far
 
@@ -67,8 +88,29 @@ quotes numbers correctly most of the time, and that the exceptions are easy to m
 
 ![News sentiment for 16 stocks before and after repeated stories are merged](results/sentiment.png)
 
-Tests: 18 pass. They use a scripted fake model, so they check the plumbing, the web page and the audit rules, not
-the model. The web page was also tried by hand with the real `qwen2.5:14b` on Reliance and Bajaj Finance.
+Tests: 24 pass. They use a scripted fake model, so they check the plumbing, the web page and the audit rules, not
+the model. The web page was also tried by hand with the real `qwen2.5:14b` on Reliance, Bajaj Finance and a small SME stock.
+
+### Did the NSE facts help?
+
+Same 16 stocks, same saved headlines and prices, same day, `qwen2.5:14b`:
+
+| | Without NSE facts | With NSE facts |
+|---|---|---|
+| Judge's verdict: neutral / bullish / bearish | 13 / 1 / 2 | 6 / 5 / 5 |
+| Analyst changed stance after the critic | 7 of 16 | 2 of 16 |
+| Turns with a false statement | 0 of 64 | 5 of 64 |
+
+They made the verdicts more decisive, but **not shown to be better**: that needs weeks of later prices. They also gave
+the model something new to get wrong:
+
+1. **First version:** the index's return was a fact of its own, and in several debates the model quoted it as the
+   *stock's* return. Putting both returns and the gap in one sentence stopped that in the next 16 debates.
+2. **Second version** (the table above): in 3 of the 16 debates a speaker had the direction backwards, such as
+   "underperformed" for a stock that was ahead. All the numbers were right, so the audit passed them. I found these by
+   reading the debates, then added the direction check that now counts them.
+3. **With the check:** I re-ran only those 3 stocks. The mistake came up once, was caught, and the analyst corrected
+   it. No false statements were left.
 
 ### What broke and how I fixed it
 
@@ -102,6 +144,7 @@ Reading the improved briefings by hand shows mistakes in reasoning that the audi
 ```powershell
 python benchmark.py snapshot                     # saves today's headlines and prices in runs/inputs
 python benchmark.py run --out runs/after         # about 15 minutes for 16 stocks
+python benchmark.py run --out runs/nse --nse     # the same with NSE facts; run it on the day of the snapshot
 git worktree add ../../war_room_old 06cbf2f      # the original code
 python benchmark.py run --code ../../war_room_old/02_news_war_room --out runs/before
 python benchmark.py score runs/before runs/after
@@ -120,4 +163,6 @@ The saved headlines stay on your PC and are not in this repo, so a new snapshot 
 ## Notes
 
 - NSE tickers end in `.NS` (BSE: `.BO`). Yahoo data can lag or have gaps.
+- Small companies often have little news. With fewer than 3 headlines the web page looks back 30 days instead, and it
+  stops if there are still none.
 - Google News RSS needs no key, but it's unofficial and can change format; `data_sources.py` is the one place to fix.

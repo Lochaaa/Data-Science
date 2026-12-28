@@ -57,11 +57,47 @@ def fetch_prices(ticker: str, period: str = "1y") -> pd.DataFrame:
     except ImportError as e:
         raise RuntimeError("pip install yfinance  (or run with --offline)") from e
     df = yf.download(ticker, period=period, interval="1d", progress=False, auto_adjust=True)
+    if ticker.upper().endswith(".NS") and (df is None or len(df) < 20):
+        # Yahoo keeps only the last day for NSE's small-company (SME) stocks. NSE itself has the full year.
+        from nse_mcp import NSEError, nse_prices
+        try:
+            better = nse_prices(ticker)
+            if df is None or len(better) > len(df):
+                return better
+        except (NSEError, KeyError, TypeError, ValueError):
+            pass  # keep whatever Yahoo gave
     if df is None or df.empty:
         raise RuntimeError(f"No price data for {ticker!r}. Check the symbol (NSE stocks end in .NS).")
     if isinstance(df.columns, pd.MultiIndex):  # newer yfinance returns (field, ticker)
         df.columns = df.columns.get_level_values(0)
     return df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+
+
+def nse_stocks(max_age_days: int = 7) -> dict[str, str]:
+    """Every NSE-listed company Yahoo has prices for: {ticker: company name}, about 3,600 including small (SME) firms.
+
+    The list is kept in .cache/ for a week, and an old copy is used if Yahoo can't be reached."""
+    cache = HERE / ".cache" / "nse_stocks.json"
+    if cache.exists() and datetime.now().timestamp() - cache.stat().st_mtime < max_age_days * 86400:
+        return json.loads(cache.read_text(encoding="utf-8"))
+    try:
+        import yfinance as yf
+        query, stocks, offset, total = yf.EquityQuery("eq", ["exchange", "NSI"]), {}, 0, 1
+        while offset < total:
+            page = yf.screen(query, offset=offset, size=250, sortField="ticker", sortAsc=True)
+            total = page["total"]
+            for q in page["quotes"]:
+                name = q.get("longName") or q.get("shortName")
+                if name and not q["symbol"].endswith("-BL.NS"):  # no name: test symbols; -BL: block-deal duplicates
+                    stocks[q["symbol"]] = re.sub(r"[\s,]+(?:L(?:i(?:m(?:i(?:t(?:ed?)?)?)?)?)?|Ltd\.?)$", "", name.strip(), flags=re.I)
+            offset += 250
+        if not stocks:
+            raise ValueError("empty list")
+    except Exception:  # any failure here should cost the long list, not the app
+        return json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    cache.parent.mkdir(exist_ok=True)
+    cache.write_text(json.dumps(stocks, ensure_ascii=False), encoding="utf-8")
+    return stocks
 
 
 # ---- offline fallbacks ------------------------------------------------------
