@@ -24,6 +24,18 @@ listed in the briefing.
 
 ## Run
 
+In the browser: pick a stock, watch the agents argue live, then read the verdict, the headlines, the price chart
+and the fact check. Earlier briefings can be reopened. Start the Ollama app first.
+
+```powershell
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+![The web page showing a real briefing on Bajaj Finance](results/app.png)
+
+Or from the command line:
+
 ```powershell
 python war_room.py --offline                                   # fictional company, no internet
 python war_room.py --ticker RELIANCE.NS --query "Reliance Industries"
@@ -55,7 +67,8 @@ quotes numbers correctly most of the time, and that the exceptions are easy to m
 
 ![News sentiment for 16 stocks before and after repeated stories are merged](results/sentiment.png)
 
-Tests: 14 pass. They use a scripted fake model, so they check the plumbing and the audit rules, not the model.
+Tests: 18 pass. They use a scripted fake model, so they check the plumbing, the web page and the audit rules, not
+the model. The web page was also tried by hand with the real `qwen2.5:14b` on Reliance and Bajaj Finance.
 
 ### What broke and how I fixed it
 

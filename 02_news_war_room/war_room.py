@@ -96,9 +96,10 @@ Reply as JSON: {{"ratings": [{{"id": "N1", "sentiment": 0.3, "relevance": "high"
                 continue  # stays unrated, and is asked again below
             h["relevance"] = str(r.get("relevance", "low")).lower()
 
-    def run(self, ev: Evidence, batch: int = 10):
+    def run(self, ev: Evidence, batch: int = 10, on_step=print):
         items = list(ev.headlines.items())
         for i in range(0, len(items), batch):
+            on_step(f"Rating headlines {i + 1}-{min(i + batch, len(items))} of {len(items)}...")
             self.rate(items[i : i + batch])
         missed = [(k, h) for k, h in items if "sentiment" not in h]
         if missed:
@@ -212,7 +213,11 @@ Leave everything else as it is. Reply with the full corrected JSON, using the sa
 
 # --------------------------------------------------------------------------- #
 class WarRoom:
-    def __init__(self, llm: LLM, company: str, ticker: str, rounds: int = 1, out_dir: str = "briefings"):
+    def __init__(self, llm: LLM, company: str, ticker: str, rounds: int = 1, out_dir: str = "briefings",
+                 on_step=print, on_turn=None):
+        """on_step(text) is told what is happening; on_turn(role, content, audit) gets each finished turn.
+        The web app uses both to show the debate live."""
+        self.on_step, self.on_turn = on_step, on_turn
         self.llm, self.company, self.ticker, self.rounds = llm, company, ticker, rounds
         self.out_dir = Path(out_dir)
         self.sentiment = SentimentAgent(llm, company)
@@ -226,40 +231,41 @@ class WarRoom:
         report = audit_turn(auditor, role, content)
         first = hard_issues(report)
         if first:
-            print(f"  audit: {len(first)} error(s) in {role}, asking for a correction...")
+            self.on_step(f"  audit: {len(first)} error(s) in {role}, asking for a correction...")
             fixed = correct(self.llm, agent.SYSTEM, ev, content, first)
             if isinstance(fixed, dict) and set(content) <= set(fixed):
                 new_report = audit_turn(auditor, role, fixed)
                 if len(hard_issues(new_report)) < len(first):
                     content, report = fixed, new_report
         report["errors_in_draft"] = first
+        if self.on_turn:
+            self.on_turn(role, content, report)
         return content, report
 
     def run(self, headlines: list[dict], prices) -> Path:
         started = time.time()
         news = [h for h in headlines if is_news(h["title"])]
         stories = merge_stories(news, self.company)
-        print(f"Scout: {len(headlines)} headlines -> {len(stories)} stories | Quant: {len(prices)} trading days")
+        self.on_step(f"Scout: {len(headlines)} headlines -> {len(stories)} stories | Quant: {len(prices)} trading days")
         facts = price_facts(prices)
         ev = Evidence(stories, facts)
 
-        print("Sentiment agent rating headlines...")
-        sent = self.sentiment.run(ev)
+        sent = self.sentiment.run(ev, on_step=self.on_step)
         ev.facts |= {f"Q:news_{k}": sent[k] for k in ("weighted_sentiment", "positive", "negative") if k in sent}
         auditor = Auditor(ev.headlines, ev.facts, self.company, sent)
 
-        print("Analyst forming thesis...")
+        self.on_step("Analyst forming thesis...")
         thesis, report = self._checked("analyst", self.analyst, ev, auditor, self.analyst.thesis(ev, sent))
         opening = stance(thesis.get("stance"))
         debate = [{"role": "analyst", "content": thesis, "grounding": report}]
 
         current, current_stance = thesis, opening
         for r in range(self.rounds):
-            print(f"Round {r + 1}: critic attacking...")
+            self.on_step(f"Round {r + 1}: critic attacking...")
             crit, report = self._checked("critic", self.critic, ev, auditor,
                                          self.critic.critique(ev, current, brief(debate[-1]["grounding"])))
             debate.append({"role": "critic", "content": crit, "grounding": report})
-            print(f"Round {r + 1}: analyst rebutting...")
+            self.on_step(f"Round {r + 1}: analyst rebutting...")
             reb, report = self._checked("analyst_rebuttal", self.analyst, ev, auditor,
                                         self.analyst.rebut(ev, current, crit))
             debate.append({"role": "analyst_rebuttal", "content": reb, "grounding": report})
@@ -268,7 +274,7 @@ class WarRoom:
                        "thesis": reb.get("revised_thesis", current.get("thesis")),
                        "key_points": as_texts(reb.get("rebuttals"))}
 
-        print("Judge deliberating...")
+        self.on_step("Judge deliberating...")
         transcript = [{**d, "grounding": brief(d["grounding"])} for d in debate]
         verdict, judge_report = self._checked("judge", self.judge, ev, auditor,
                                               self.judge.verdict(ev, sent, transcript))
@@ -283,9 +289,9 @@ class WarRoom:
                    "errors_in_drafts": sum(len(r["errors_in_draft"]) for r in reports),
                    "errors_left": sum(len(hard_issues(r)) for r in reports),
                    "invalid_citations": sorted({c for r in reports for c in r["invalid_citations"]})}
-        return self._write(ev, facts, sent, debate, verdict, judge_report, metrics)
+        return self._write(ev, facts, sent, debate, verdict, judge_report, metrics, prices)
 
-    def _write(self, ev, facts, sent, debate, verdict, judge_report, metrics) -> Path:
+    def _write(self, ev, facts, sent, debate, verdict, judge_report, metrics, prices) -> Path:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         safe = re.sub(r"\W+", "_", self.ticker)
@@ -343,7 +349,10 @@ class WarRoom:
         md += ["", "## Run metrics", "```json", json.dumps(metrics, indent=2), "```"]
         path.write_text("\n".join(md), encoding="utf-8")
         path.with_suffix(".json").write_text(json.dumps(
-            {"facts": {k[2:]: v for k, v in ev.facts.items()}, "sentiment": sent, "headlines": ev.headlines, "debate": debate,
+            {"meta": {"company": self.company, "ticker": self.ticker, "model": self.llm.model, "rounds": self.rounds,
+                      "created": datetime.now().isoformat(timespec="seconds")},
+             "closes": {str(d.date()): round(float(c), 2) for d, c in prices["Close"].items()},
+             "facts": {k[2:]: v for k, v in ev.facts.items()}, "sentiment": sent, "headlines": ev.headlines, "debate": debate,
              "verdict": verdict, "judge_grounding": judge_report, "metrics": metrics}, indent=2, default=str), encoding="utf-8")
         return path
 
