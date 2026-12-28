@@ -34,13 +34,16 @@ def price_facts(df: pd.DataFrame) -> dict:
         "volatility_20d_annual_pct": round(float(daily.tail(20).std() * np.sqrt(252) * 100), 2),
         "volatility_1y_annual_pct": round(float(daily.std() * np.sqrt(252) * 100), 2),
         "rsi_14": round(rsi(c), 1),
-        "sma_50": round(float(c.tail(50).mean()), 2),
+        "sma_50": round(float(c.tail(50).mean()), 2) if len(c) >= 50 else None,
         "sma_200": round(float(c.tail(200).mean()), 2) if len(c) >= 200 else None,
         "drawdown_from_1y_high_pct": round(float(c.iloc[-1] / peak.iloc[-1] - 1) * 100, 2),
         "volume_5d_vs_60d_avg": round(float(v.tail(5).mean() / v.tail(60).mean()), 2),
     }
-    facts["above_sma_50"] = facts["last_close"] > facts["sma_50"]
-    if facts["sma_200"]:
+    # A newly listed or rarely traded stock lacks some of these. Leave them out: "nan%" is not evidence.
+    facts = {k: v for k, v in facts.items() if v is not None and not (isinstance(v, float) and not np.isfinite(v))}
+    if "sma_50" in facts:
+        facts["above_sma_50"] = facts["last_close"] > facts["sma_50"]
+    if "sma_200" in facts:
         facts["above_sma_200"] = facts["last_close"] > facts["sma_200"]
         facts["golden_cross"] = facts["sma_50"] > facts["sma_200"]
     return facts

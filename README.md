@@ -6,7 +6,7 @@ failures**, which is what interviewers in 2026 actually ask about.
 | # | Project | The twist that makes it stand out |
 |---|---------|-----------------------------------|
 | 1 | [Autonomous Data Analyst Agent](01_data_analyst_agent/) | Fact-checks its own report with code → reports a **hallucination rate**. Scored against planted anomalies. |
-| 2 | [Multi-Agent News War Room](02_news_war_room/) | Analyst vs Critic vs Judge debate, with a **citation-grounding audit** that catches invented evidence. |
+| 2 | [Multi-Agent News War Room](02_news_war_room/) | Analyst vs Critic vs Judge debate, with an **evidence audit** in code that catches invented sources and wrong numbers. |
 | 3 | [Loop-Design Agent](03_loop_agent/) | Explicit policies for **retry / ask a human / give up**, evaluated on tasks that are impossible on purpose. |
 | 4 | [RAG Failure Autopsy](04_rag_failure_autopsy/) | Six RAG configs compared, every miss classified into a **failure taxonomy** with fix hints. |
 
