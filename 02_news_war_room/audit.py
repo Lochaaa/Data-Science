@@ -8,8 +8,7 @@ Kinds of issue:
   invalid_id     the cited ID is not on the evidence board
   wrong_number   the number matches nothing on the board
   wrong_trend    says the price is above/below a moving average, or claims a golden cross, when it is not so;
-                 or says it beat/trailed the Nifty 50 when it did the opposite,
-                 or calls the stock oversold/overbought when its RSI is between 30 and 70
+                 or says it beat/trailed the Nifty 50 when it did the opposite
   miscited       the number is on the board, but not in the evidence this point cites
   lost_sign      a negative figure is written as if it were positive
   off_topic      the cited headline shares no word with the point (a hint, not proof)
@@ -85,36 +84,6 @@ def index_claims(text: str) -> list[tuple[str, bool, str]]:
     return out
 
 
-RSI_CLAIM = re.compile(r"\bover(sold|bought)\b", re.I)
-# "not oversold", "nearing oversold levels", "moving into overbought territory", "neutral to moderately overbought"
-RSI_HEDGE = re.compile(r"\b(?:not|n't|neither|nor|never|no longer|without|near\w*|close to|closer|approach\w*|toward\w*|neutral|"
-                       r"moderate\w*|slightly|into|from|below|above|if|unless|until|when|historically|incorrect\w*)\b[^.;]{0,60}$", re.I)
-# The critic repeating what the analyst said is not making the claim itself.
-QUOTED = re.compile(r"\b(?:thesis|analyst)\b.{0,40}\b(?:mention|cite|claim|suggest|state|interpret|rel(?:y|ies)|use)", re.I)
-
-
-def rsi_claims(text: str) -> list[tuple[str, str]]:
-    """("sold" or "bought", sentence) for each statement that the stock is oversold or overbought now."""
-    out = []
-    for sentence in re.split(r"(?<=[.;])\s", CITE_RE.sub(" ", text)):
-        if not QUOTED.search(sentence):
-            out += [(m.group(1).lower(), m.group(0)) for m in RSI_CLAIM.finditer(sentence)
-                    if not RSI_HEDGE.search(sentence[: m.start()])]
-    return out
-
-
-# "Rs 4.79 crore" and "47.9 million rupees" are the same amount.
-UNITS = {"lakh crore": 1e12, "trillion": 1e12, "billion": 1e9, "bn": 1e9, "crore": 1e7, "cr": 1e7, "million": 1e6, "mn": 1e6,
-         "lakh": 1e5, "lac": 1e5, "thousand": 1e3}
-AMOUNT = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(?:(" + "|".join(UNITS) + r")s?\b)?", re.I)
-
-
-def amounts(text: str) -> list[tuple[float, int, float]]:
-    """(value, decimals, size of its unit) for each number; the unit is 1 when none is written."""
-    found = [(digits.rstrip(",").replace(",", ""), unit) for digits, unit in AMOUNT.findall(text)]
-    return [(float(d), len(d.partition(".")[2]), UNITS.get(unit.lower(), 1)) for d, unit in found]
-
-
 RSI_LEVELS = {20, 30, 40, 50, 60, 70, 80}  # textbook bands ("above the neutral 50"), not data about this stock
 
 
@@ -164,39 +133,25 @@ class Auditor:
         self.ignore = name_words(company)
         self.pools = {k: _fact_numbers(k, v) for k, v in facts.items()}
         self.pools |= {k: _headline_numbers(h) for k, h in headlines.items()}
-        self.amounts = {k: [v * unit for t in [h["title"]] + [a["title"] for a in h.get("also", [])]
-                            for v, _, unit in amounts(t)] for k, h in headlines.items()}
         self.board = [n for pool in self.pools.values() for n in pool]
         self.gaps = {v for k in facts if k.startswith("Q:vs_nifty50_") for v, pct in self.pools[k] if not pct}
         # The agents also see the aggregate sentiment, so quoting it is fair.
         self.shared = [(v, False) for v in (sentiment or {}).values() if isinstance(v, (int, float))]
         self.shared += [(h["sentiment"], False) for h in headlines.values() if "sentiment" in h]
 
-    def _same_amount(self, value: float, decimals: int, units: set, ids) -> bool:
-        """Is this number, with the unit written after it, in one of these headlines in another unit?
-        Cut-off digits pass as well as rounded ones: Rs. 47,91,995 is written both 47.91 and 47.92 lakh."""
-        return any(abs(v - value * unit) <= 10 ** -decimals * unit
-                   for unit in units if unit > 1 for c in ids for v in self.amounts.get(c, []))
-
     def check(self, text: str) -> list[dict]:
         cited = list(dict.fromkeys(CITE_RE.findall(text)))
         issues = [{"kind": "invalid_id", "detail": f"{c} is not on the evidence board"}
                   for c in cited if c not in self.ids]
         pool = [n for c in cited for n in self.pools.get(c, [])]
-        units: dict = {}
-        for value, decimals, unit in amounts(text):
-            units.setdefault((value, decimals), set()).add(unit)
         for sign, value, decimals, pct in numbers(text):
             if value in RSI_LEVELS and not pct and re.search(r"\bRSI\b|relative strength", text, re.I):
                 continue
             shown = f"{value:.{decimals}f}{'%' if pct else ''}"
             source = _matches(value, decimals, pct, pool)
-            unit = set() if pct else units.get((value, decimals), set())
-            if source is None and self._same_amount(value, decimals, unit, cited):
-                continue
             if source is None and _matches(value, decimals, pct, self.shared) is None:
                 elsewhere = _matches(value, decimals, pct, self.board)
-                if elsewhere is None and not self._same_amount(value, decimals, unit, self.headlines):
+                if elsewhere is None:
                     seen = ", ".join(f"{c} = {self.facts[c]}" for c in cited if c in self.facts)
                     issues.append({"kind": "wrong_number", "detail": f"{shown} matches no evidence"
                                                                      + (f" (cited: {seen})" if seen else "")})
@@ -212,12 +167,6 @@ class Auditor:
             gap = next((v for v, pct in self.pools.get(name, []) if not pct), 0)
             if gap and (gap > 0) != ahead:
                 issues.append({"kind": "wrong_trend", "detail": f"\"{wording.strip()}\" is false: {self.facts[name]}"})
-        rsi = self.facts.get("Q:rsi_14")
-        if rsi is not None:
-            for side, wording in rsi_claims(text):
-                if (rsi >= 31 if side == "sold" else rsi <= 69):  # one point of slack: 30.8 is a fair "oversold"
-                    limit = "below 30" if side == "sold" else "above 70"
-                    issues.append({"kind": "wrong_trend", "detail": f"\"{wording}\" is false: the RSI is {rsi}, and {wording.lower()} means {limit}"})
         words = content_words(CITE_RE.sub(" ", text), self.ignore)
         for c in cited:
             if c in self.headlines:

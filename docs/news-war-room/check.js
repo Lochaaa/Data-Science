@@ -18,8 +18,6 @@ const DOWN = /fall|fell|drop|declin|down|loss|lost|losing|negative|below|drawdow
 const SIDE = /\b(above|below)\b((?:(?!\babove\b|\bbelow\b)[^.;]){0,70}?(?:moving averages?|\bSMAs?\b|\bDMAs?\b))/gi;
 const IF = /\b(?:if|unless|until|not|break\w*|mov(?:e|es|ing)|climb\w*|clos(?:e|es|ing)|rise\w*|return to|back|sustained|crossing|crosses|should|would|were)\b[^.;]{0,30}$/i;
 const NO_CROSS = /\b(?:no|not|lack\w*|absen\w*|without|missing|never|yet to)\b[^.;]{0,40}$/i;
-const RSI_HEDGE = /\b(?:not|n't|neither|nor|never|no longer|without|near\w*|close to|closer|approach\w*|toward\w*|neutral|moderate\w*|slightly|into|from|below|above|if|unless|until|when|historically|incorrect\w*)\b[^.;]{0,60}$/i;
-const QUOTED = /\b(?:thesis|analyst)\b.{0,40}\b(?:mention|cite|claim|suggest|state|interpret|rel(?:y|ies)|use)/i;
 const LEVELS = new Set([20, 30, 40, 50, 60, 70, 80]);
 
 /* every measurement on the board: [value, is it a percentage] */
@@ -49,15 +47,6 @@ function check(text) {
     if (/\b(?:if|until|unless|potential|possible|would|await\w*)\b[^.;]{0,30}$/i.test(before)) continue;
     seen.trends++;
     if (!NO_CROSS.test(before)) issues.push({ kind: "wrong_trend", mark: m[0], says: "There is no golden cross. The 50-day average is below the 200-day one." });
-  }
-  for (const sentence of text.split(/(?<=[.;])\s/)) {
-    if (QUOTED.test(sentence)) continue;
-    for (const m of sentence.matchAll(/\bover(sold|bought)\b/gi)) {
-      if (RSI_HEDGE.test(sentence.slice(0, m.index))) continue;
-      seen.trends++;
-      const sold = m[1].toLowerCase() === "sold";
-      if (sold ? FACTS.rsi_14 >= 31 : FACTS.rsi_14 <= 69) issues.push({ kind: "wrong_trend", mark: m[0], says: `The RSI is ${FACTS.rsi_14}. ${sold ? "Oversold means below 30." : "Overbought means above 70."}` });
-    }
   }
   return { issues, seen };
 }

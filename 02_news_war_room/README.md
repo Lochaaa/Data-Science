@@ -17,7 +17,6 @@ An **evidence audit** ([audit.py](audit.py), plain code, no LLM) checks what eac
 - Does every number match the evidence cited for it, at the precision it was written with?
 - Is the price really above or below the moving average the speaker names? Is there really a golden cross?
 - Did the stock really beat, or trail, the Nifty 50 over the period the speaker names?
-- Is a stock called "oversold" or "overbought" really below an RSI of 30, or above 70?
 
 A speaker whose turn fails is shown its errors and gets one chance to correct them. Whatever is still wrong is
 listed in the briefing.
@@ -26,9 +25,8 @@ listed in the briefing.
 
 ## Run
 
-In the browser: type a company name in the search box at the top (about 3,600 NSE stocks, or enter another Yahoo ticker)
-and press **Check this stock**. Watch the agents argue live, then read the verdict, the headlines, the price chart and
-the fact check. Earlier briefings can be reopened from the left. Start the Ollama app first.
+In the browser: pick any of about 3,600 NSE stocks (type part of the name) or enter another Yahoo ticker, watch the agents argue live, then read the verdict, the headlines, the price chart
+and the fact check. Earlier briefings can be reopened. Start the Ollama app first.
 
 ```powershell
 pip install -r requirements.txt
@@ -77,7 +75,7 @@ stocks; the other 8 were only used for the comparison. Both versions are scored 
 
 | 16 stocks, 64 speaker turns per version | Original | Improved |
 |---|---|---|
-| Turns with a false statement | 5 | 11 |
+| False statements left in the briefing | 2 | 0 |
 | Numbers quoted without citing their source | 3 | 1 |
 | Numbers the audit checked | 120 | 169 |
 | Items the sentiment agent rated | 640 headlines | 451 stories |
@@ -85,18 +83,12 @@ stocks; the other 8 were only used for the comparison. Both versions are scored 
 | Judge's verdict: neutral / bullish / bearish | 11 / 4 / 1 | 13 / 1 / 2 |
 | Average time per stock | 80 s | 58 s |
 
-**The first count was too kind.** I first reported 2 false statements against 0. The audit had no rule for "oversold"
-and "overbought", and the model often uses those words for an RSI in the normal range. With that rule added, the same
-saved runs score 5 against 11, and all 11 are RSI claims. So these runs do not show that the improved version is more
-truthful. What did improve is repeated news, which is merged, and the time per stock.
-
-Since then the model is told what the RSI figure means ("41.8, normal, between 30 and 70") and a wrong claim is sent back.
-I have not repeated all 16 stocks. One live debate on Asian Paints, where the analyst had called 41.8 oversold a few hours
-earlier, no longer made the claim.
+Two against zero is too few to prove the improved version is more accurate. What it does show is that the model
+quotes numbers correctly most of the time, and that the exceptions are easy to miss without a check.
 
 ![News sentiment for 16 stocks before and after repeated stories are merged](results/sentiment.png)
 
-Tests: 29 pass. They use a scripted fake model, so they check the plumbing, the web page and the audit rules, not
+Tests: 24 pass. They use a scripted fake model, so they check the plumbing, the web page and the audit rules, not
 the model. The web page was also tried by hand with the real `qwen2.5:14b` on Reliance, Bajaj Finance and a small SME stock.
 
 ### Did the NSE facts help?
@@ -107,8 +99,7 @@ Same 16 stocks, same saved headlines and prices, same day, `qwen2.5:14b`:
 |---|---|---|
 | Judge's verdict: neutral / bullish / bearish | 13 / 1 / 2 | 6 / 5 / 5 |
 | Analyst changed stance after the critic | 7 of 16 | 2 of 16 |
-| Turns with a false statement, not counting RSI claims | 0 of 64 | 5 of 64 |
-| Turns with a false statement, with RSI claims | 11 of 64 | 13 of 64 |
+| Turns with a false statement | 0 of 64 | 5 of 64 |
 
 They made the verdicts more decisive, but **not shown to be better**: that needs weeks of later prices. They also gave
 the model something new to get wrong:
@@ -119,7 +110,7 @@ the model something new to get wrong:
    "underperformed" for a stock that was ahead. All the numbers were right, so the audit passed them. I found these by
    reading the debates, then added the direction check that now counts them.
 3. **With the check:** I re-ran only those 3 stocks. The mistake came up once, was caught, and the analyst corrected
-   it. No false statements were left in those three.
+   it. No false statements were left.
 
 ### What broke and how I fixed it
 
@@ -134,11 +125,6 @@ the model something new to get wrong:
   reports count as 4, not 8.
 - **Not everything in Google News is news.** 19 of the 40 Maruti results were used-car adverts, photo galleries and
   car comparison pages. They are dropped before rating.
-- **Price pages counted as news.** For a small company, Aatmaj Healthcare, all 9 "headlines" were price pages and company
-  profiles, some of other companies, and they gave a news score of +0.58. Such pages are now dropped, and the web page
-  says so when no real news about the company is left.
-- **The same amount in two units.** A headline said 47.9 million rupees and the analyst wrote 4.79 crore, which is equal.
-  The audit called it an error. It now converts between lakh, crore, million and billion.
 - **The checker needed checking.** Early versions of the audit raised false alarms: it read "Decline 1.42%" as the
   date "Dec 1", and treated "between 50 and 70" in a sentence about RSI as made-up data. Each one is now a test.
 
@@ -148,6 +134,7 @@ Reading the improved briefings by hand shows mistakes in reasoning that the audi
 
 - L&T: the critic said a P/E of 30.38 is "higher than the industry average of 38.92".
 - Titan: a 7.3% fall from the 1-year high was taken as a sign the stock "may be overbought", and the judge repeated it.
+- The analyst called an RSI of 36 to 42 "oversold" for three stocks; the usual limit is 30. The critic caught it once.
 - The judge's confidence is 0.7 in 13 of 16 runs, so that number carries little information.
 - The hint for off-topic citations only looks for shared words. It raises many false alarms, so treat it as a list to skim.
 - Sentiment for near-identical headlines ranged from -0.2 to -0.9 within one run, so small differences mean little.

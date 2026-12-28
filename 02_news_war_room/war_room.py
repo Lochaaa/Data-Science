@@ -44,8 +44,6 @@ STANCES = ("bullish", "bearish", "neutral")
 
 def show(name: str, value) -> str:
     """Facts with their unit. Without the % sign the model read return_1d_pct = 0.13 as 13%."""
-    if name.removeprefix("Q:") == "rsi_14":  # told only the number, the model called 41.8 oversold
-        return f"{value} ({'oversold, below 30' if value < 30 else 'overbought, above 70' if value > 70 else 'normal, between 30 and 70'})"
     if name.endswith("_pct") and isinstance(value, (int, float)):
         return f"{value:.2f}%" if "volatility" in name or "stocks_up" in name else f"{value:+.2f}%"
     return str(value)
